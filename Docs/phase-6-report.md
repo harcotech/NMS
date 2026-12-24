@@ -15,7 +15,7 @@ Tanggal: 2026-12-24. Panduannya ada di `Docs/DEPLOYMENT.md`.
 ## Berkas
 
 - Baru: `docker-compose.prod.yml`, `.dockerignore`, `.gitattributes`, `README.md`, `Docs/DEPLOYMENT.md`,
-  `deploy/docker/{backend,frontend}.Dockerfile`, `deploy/nginx/nms.conf`, `deploy/certbot-hook.sh`, `deploy/smoke/`,
+  `deploy/docker/{backend,frontend}.Dockerfile`, `deploy/nginx/nms.conf`, `deploy.sh`, `deploy/smoke/`,
   `crates/api/src/limit.rs`.
 - Diubah: `crates/api/src/{auth,devices,error,lib,main}.rs`, `crates/shared/src/config.rs`,
   `crates/worker/src/{main,scheduler}.rs`, `.env.example`, `.gitignore`.
@@ -51,7 +51,8 @@ SEMUA LOLOS
 
 - Switch nyata.
 - VM Ubuntu sungguhan; stack ini baru dijalankan di Docker Desktop.
-- Penerbitan sertifikat Let's Encrypt dan `deploy/certbot-hook.sh`, karena butuh domain.
+- Penerbitan sertifikat Let's Encrypt di server asli. Lewat `deploy.sh` (pengganti `deploy/certbot-hook.sh`), alurnya
+  sudah diuji di container Ubuntu 20.04 dengan server ACME uji Pebble.
 - Beban dengan banyak perangkat.
 
 ## Risiko

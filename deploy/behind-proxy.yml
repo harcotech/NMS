@@ -1,0 +1,6 @@
+# Dipakai deploy.sh: container berada di belakang Nginx milik server.
+services:
+  frontend:
+    volumes:
+      # Relatif terhadap docker-compose.prod.yml.
+      - ./deploy/nginx/realip.conf:/etc/nginx/conf.d/realip.conf:ro
