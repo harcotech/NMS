@@ -20,11 +20,13 @@ Domainnya `nms.harco.web.id`; untuk domain lain: `sudo NMS_DOMAIN=nms.contoh.id 
 - Pemasangan ada di `/opt/nms`. **Simpan salinan `/opt/nms/.env` di luar server.** Tanpa `SNMP_CRYPTO_KEY` di
   dalamnya, kredensial SNMP di backup tidak bisa dibuka.
 - Container hanya terbuka di `127.0.0.1:18080` dan `127.0.0.1:18443`. Nginx milik server melayani domainnya lewat
-  `/etc/nginx/conf.d/nms.conf`, jadi situs lain di server itu tetap berjalan. Program lain di port 80/443 tidak didukung.
+  `/etc/nginx/sites-enabled/zz-nms.conf`, jadi situs lain di server itu tetap berjalan. Program lain di port 80/443 tidak didukung.
 - Bila konfigurasi Nginx ditolak, skrip mengembalikan yang lama. Skrip berhenti bila domainnya sudah diatur situs lain.
 - **Server yang juga menjadi router, VPN, atau hypervisor:** Docker mengubah aturan firewall `FORWARD` dan bisa memutus
   lalu lintas yang diteruskan. Skrip meminta konfirmasi sebelum memasang Docker di server seperti itu.
 - Sertifikat diperpanjang otomatis oleh certbot.
+- Build dibatasi pada RAM yang sedang kosong dikurangi 300 MB, dengan prioritas CPU rendah, supaya aplikasi lain di
+  server tidak terganggu. Skrip berhenti sebelum build bila memori kosong kurang.
 
 ## 2. Perbarui
 

@@ -13,6 +13,7 @@ REPO=${NMS_REPO:-https://github.com/harcotech/NMS.git}
 DIR=/opt/nms
 ACME=/var/www/nms-acme
 KEEP_BACKUPS_DAYS=14
+BUILDER=nms-build
 
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf '\nGAGAL: %s\n' "$*" >&2; exit 1; }
@@ -58,6 +59,8 @@ install_packages() {
     systemctl enable --now docker || die "Docker tidak bisa dinyalakan."
     docker info >/dev/null || die "Docker tidak menjawab."
   fi
+  docker buildx version >/dev/null 2>&1 ||
+    die "plugin Docker Buildx tidak ada. Pasang docker-buildx (paket Ubuntu) atau docker-buildx-plugin (paket Docker)."
   docker compose version >/dev/null 2>&1 ||
     die "plugin Docker Compose tidak ada. Pasang docker-compose-v2 (paket Ubuntu) atau docker-compose-plugin (paket Docker)."
 }
@@ -121,12 +124,34 @@ write_internal_certificate() {
   chmod 640 deploy/certs/*.pem
 }
 
+# Build berjalan di container terpisah dengan batas RAM dan prioritas CPU rendah. Bila memori kurang, yang
+# dihentikan adalah build, bukan aplikasi lain di server ini.
+build_images() {
+  local available swap limit jobs=1 status=0
+  available=$(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
+  swap=$(awk '/SwapFree/ { print int($2 / 1024) }' /proc/meminfo)
+  limit=$((available - 300))
+  # Terukur: build lengkap memakai 900 MB RAM ditambah 185 MB swap dengan satu proses.
+  if [ $limit -lt 800 ] || [ $((limit + swap / 2)) -lt 1200 ]; then
+    die "memori kosong tidak cukup untuk build (RAM $available MB, swap $swap MB). Tambahkan RAM atau swap."
+  fi
+  if [ $limit -gt 3000 ]; then limit=3000; fi
+  if [ $limit -ge 2000 ]; then jobs=2; fi
+  echo "Batas build: RAM $limit MB, swap $((swap / 2)) MB, $jobs proses."
+
+  docker buildx rm --keep-state $BUILDER >/dev/null 2>&1 || true
+  docker buildx create --name $BUILDER --driver docker-container --driver-opt \
+    "memory=${limit}m,memory-swap=$((limit + swap / 2))m,cpu-shares=128" >/dev/null
+  BUILDX_BUILDER=$BUILDER docker compose build --build-arg CARGO_BUILD_JOBS=$jobs || status=$?
+  # Cache build tetap disimpan supaya pembaruan berikutnya lebih cepat.
+  docker buildx rm --keep-state $BUILDER >/dev/null
+  [ $status = 0 ] || die "build gagal. Versi yang sedang berjalan tidak berubah."
+}
+
 start_stack() {
   if [ -n "$(docker compose ps -q --status running postgres 2>/dev/null)" ]; then backup; fi
   say "Membangun dan menjalankan NMS (pertama kali bisa 10-30 menit)"
-  local jobs=2
-  [ "$(awk '/MemTotal/ { print int($2 / 1024) }' /proc/meminfo)" -ge 3500 ] || jobs=1
-  docker compose build --build-arg CARGO_BUILD_JOBS=$jobs
+  build_images
   docker compose up -d --wait --remove-orphans
 }
 
@@ -135,8 +160,10 @@ reload_nginx() {
 }
 
 # Pasang isi dari stdin sebagai situs NMS; kembalikan yang lama bila Nginx menolaknya.
+# Namanya sengaja terakhir menurut abjad: situs pertama di port 443 menjadi tujuan bawaan untuk domain yang
+# tidak dikenal, dan itu harus tetap situs yang sudah ada.
 install_site() {
-  local site=/etc/nginx/conf.d/nms.conf old
+  local site=/etc/nginx/sites-enabled/zz-nms.conf old
   old=$(mktemp)
   if [ -e $site ]; then cp $site "$old"; fi
   cat >$site
@@ -198,7 +225,7 @@ setup_https() {
   nginx -t 2>/dev/null || die "konfigurasi Nginx yang sekarang sudah bermasalah. Perbaiki dulu; lihat: nginx -t"
   local other
   other=$(grep -RlsE "server_name[^;]*[[:space:]]${DOMAIN}[[:space:];]" /etc/nginx/sites-enabled /etc/nginx/conf.d |
-    grep -v '^/etc/nginx/conf.d/nms.conf$' || true)
+    grep -v '^/etc/nginx/sites-enabled/zz-nms.conf$' || true)
   [ -z "$other" ] || die "$DOMAIN sudah diatur di: $other. Hapus dulu dari sana."
   install -d $ACME
   if [ ! -e "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]; then
