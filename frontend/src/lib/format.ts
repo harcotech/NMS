@@ -1,0 +1,48 @@
+import { format, formatDistanceToNow } from 'date-fns'
+import { id } from 'date-fns/locale'
+
+import type { AlertStatus } from '@/lib/api'
+
+const NONE = '-'
+
+export const ALERT_STATUS: Record<AlertStatus, string> = {
+  open: 'Terbuka',
+  acknowledged: 'Diakui',
+  resolved: 'Selesai',
+}
+
+export function bps(value: number | null | undefined): string {
+  if (value == null) return NONE
+  const units = ['bps', 'Kbps', 'Mbps', 'Gbps', 'Tbps']
+  let scaled = value
+  let unit = 0
+  while (scaled >= 1000 && unit < units.length - 1) {
+    scaled /= 1000
+    unit += 1
+  }
+  const digits = unit === 0 || scaled >= 100 ? 0 : 1
+  return `${number(scaled, digits)} ${units[unit]}`
+}
+
+export function number(value: number, digits = 0): string {
+  return value.toLocaleString('id-ID', { maximumFractionDigits: digits })
+}
+
+export function ago(iso: string | null): string {
+  return iso ? formatDistanceToNow(new Date(iso), { addSuffix: true, locale: id }) : NONE
+}
+
+export function dateTime(value: string | number | null): string {
+  return value == null ? NONE : format(new Date(value), 'd MMM yyyy HH:mm', { locale: id })
+}
+
+/** `sysUpTime` dalam perseratus detik. */
+export function uptime(centiseconds: number | null): string {
+  if (centiseconds == null) return NONE
+  const minutes = Math.floor(centiseconds / 6000)
+  const days = Math.floor(minutes / 1440)
+  const hours = Math.floor((minutes % 1440) / 60)
+  return [days && `${days} hari`, hours && `${hours} jam`, `${minutes % 60} menit`]
+    .filter(Boolean)
+    .join(' ')
+}

@@ -1,0 +1,50 @@
+[workspace]
+resolver = "3"
+members = ["crates/api", "crates/shared", "crates/snmp-spike", "crates/worker"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+async-snmp = "=0.20.0"
+base64 = "0.22"
+nms-shared = { path = "crates/shared" }
+secrecy = { version = "0.10", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+time = { version = "0.3", features = ["formatting", "macros", "parsing", "serde"] }
+tokio = { version = "1.48", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["serde", "v4"] }
+# Tanpa fitur TLS: koneksi DB hanya lewat jaringan lokal/compose. sslmode=require akan gagal eksplisit.
+sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio", "time", "uuid"] }
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+# Derivasi kunci SNMPv3 dan hash password sangat lambat tanpa optimasi. Hanya pustaka kripto dan SNMP yang
+# dioptimasi, supaya kompilasi dependensi lain tetap cepat.
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.aes-gcm]
+opt-level = 3
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.async-snmp]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+[profile.dev.package.block-buffer]
+opt-level = 3
+[profile.dev.package.digest]
+opt-level = 3
+[profile.dev.package.md-5]
+opt-level = 3
+[profile.dev.package.sha1]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.snmp2]
+opt-level = 3

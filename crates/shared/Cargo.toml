@@ -1,0 +1,29 @@
+[package]
+name = "nms-shared"
+description = "Konfigurasi, kripto, error, logging, akses DB, dan klien SNMP bersama untuk API dan worker"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-gcm = { version = "0.10", features = ["zeroize"] }
+async-snmp = { workspace = true }
+base64 = { workspace = true }
+dotenvy = "0.15"
+secrecy = { workspace = true }
+serde = { workspace = true }
+serde_json = "1"
+sqlx = { workspace = true }
+thiserror = "2"
+tokio = { workspace = true }
+tracing = { workspace = true }
+time = { workspace = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+zeroize = "1"
+uuid = { workspace = true }
+
+[dev-dependencies]
+async-snmp = { workspace = true, features = ["agent"] }
+
+[lints]
+workspace = true

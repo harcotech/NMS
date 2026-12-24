@@ -1,0 +1,6 @@
+# Tambahan untuk uji menyeluruh: simulator SNMP di jaringan yang sama dengan worker.
+services:
+  snmpd:
+    # Relatif terhadap docker-compose.prod.yml.
+    build: deploy/docker/snmpd
+    networks: [snmp]

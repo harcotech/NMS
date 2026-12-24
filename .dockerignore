@@ -1,0 +1,12 @@
+.git
+.claude
+.env*
+Docs
+deploy/smoke
+deploy/certs
+deploy/acme
+backups
+target
+**/node_modules
+**/dist
+**/*.tsbuildinfo

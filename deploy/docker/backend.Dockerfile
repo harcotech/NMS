@@ -1,0 +1,37 @@
+# syntax=docker/dockerfile:1
+# Target: api, worker.
+FROM rust:1.100-alpine AS build
+WORKDIR /src
+# TLS untuk koneksi keluar ke WAHA; ditautkan statis.
+RUN apk add --no-cache openssl-dev openssl-libs-static pkgconf
+# Kurangi di server dengan RAM kecil.
+ARG CARGO_BUILD_JOBS=2
+ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
+COPY Cargo.toml Cargo.lock ./
+COPY migrations migrations
+COPY crates crates
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --locked -p nms-api -p nms-worker \
+    && mkdir /out \
+    && cp target/release/nms-api target/release/nms-worker /out/ \
+    && strip /out/*
+
+FROM alpine:3.22 AS runtime
+RUN adduser -D -H -u 10001 nms
+USER 10001
+
+FROM runtime AS api
+COPY --from=build /out/nms-api /usr/local/bin/
+EXPOSE 8080
+HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 \
+    CMD wget -q -O /dev/null http://127.0.0.1:8080/api/v1/health
+CMD ["nms-api"]
+
+FROM runtime AS worker
+COPY --from=build /out/nms-worker /usr/local/bin/
+ENV WORKER_HEARTBEAT_FILE=/tmp/worker.alive
+# Penjadwal menyentuh berkas ini tiap 5 detik selama database bisa dibaca.
+HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 \
+    CMD find /tmp/worker.alive -mmin -1 | grep -q .
+CMD ["nms-worker"]

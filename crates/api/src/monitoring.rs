@@ -1,0 +1,431 @@
+//! Ringkasan dashboard, interface, dan deret waktu.
+
+use axum::Json;
+use axum::extract::State;
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+use time::{Duration, OffsetDateTime};
+use uuid::Uuid;
+use validator::Validate;
+
+use crate::AppState;
+use crate::auth::{CurrentUser, Operator};
+use crate::error::{ApiError, ApiResult};
+use crate::extract::{ApiJson, ApiPath, ApiQuery, Page};
+
+#[derive(Serialize)]
+pub struct Summary {
+    devices: DeviceCounts,
+    active_alerts: AlertCounts,
+    traffic: Traffic,
+    top_interfaces: Vec<TopInterface>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct DeviceCounts {
+    total: i64,
+    up: i64,
+    down: i64,
+    unknown: i64,
+    disabled: i64,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct AlertCounts {
+    critical: i64,
+    warning: i64,
+    info: i64,
+}
+
+#[derive(Serialize)]
+struct Traffic {
+    rx_bps: i64,
+    tx_bps: i64,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct TopInterface {
+    interface_id: Uuid,
+    device_id: Uuid,
+    device_name: String,
+    if_index: i32,
+    if_name: Option<String>,
+    if_alias: Option<String>,
+    speed_bps: i64,
+    rx_bps: i64,
+    tx_bps: i64,
+    utilization_percent: f64,
+}
+
+/// Sampel terbaru tiap interface, hanya bila masih segar (dua interval polling).
+macro_rules! fresh_samples {
+    ($select:literal, $tail:literal) => {
+        concat!(
+            "SELECT ",
+            $select,
+            " FROM devices d
+              JOIN interfaces i ON i.device_id = d.id AND i.is_monitored
+              CROSS JOIN LATERAL (
+                  SELECT rx_bps, tx_bps FROM interface_metrics
+                  WHERE interface_id = i.id
+                    AND collected_at > now() - make_interval(secs => 2 * d.poll_interval_sec + 60)
+                  ORDER BY collected_at DESC LIMIT 1
+              ) m
+              WHERE d.enabled AND d.status = 'up' ",
+            $tail
+        )
+    };
+}
+
+pub async fn summary(_: CurrentUser, State(state): State<AppState>) -> ApiResult<Json<Summary>> {
+    let devices = sqlx::query_as(
+        "SELECT count(*) AS total,
+                count(*) FILTER (WHERE enabled AND status = 'up') AS up,
+                count(*) FILTER (WHERE enabled AND status = 'down') AS down,
+                count(*) FILTER (WHERE enabled AND status = 'unknown') AS unknown,
+                count(*) FILTER (WHERE NOT enabled) AS disabled
+         FROM devices",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let active_alerts = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE severity = 'critical') AS critical,
+                count(*) FILTER (WHERE severity = 'warning') AS warning,
+                count(*) FILTER (WHERE severity = 'info') AS info
+         FROM alerts WHERE status IN ('open', 'acknowledged')",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let (rx_bps, tx_bps) = sqlx::query_as(fresh_samples!(
+        "coalesce(sum(m.rx_bps), 0)::bigint, coalesce(sum(m.tx_bps), 0)::bigint",
+        ""
+    ))
+    .fetch_one(&state.db)
+    .await?;
+    let top_interfaces = sqlx::query_as(fresh_samples!(
+        "i.id AS interface_id, d.id AS device_id, d.name AS device_name, i.if_index, i.if_name,
+         i.if_alias, i.speed_bps, m.rx_bps, m.tx_bps,
+         greatest(m.rx_bps, m.tx_bps) * 100.0::float8 / i.speed_bps AS utilization_percent",
+        "AND i.speed_bps > 0 AND m.rx_bps IS NOT NULL AND m.tx_bps IS NOT NULL
+         ORDER BY utilization_percent DESC, i.id LIMIT 10"
+    ))
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(Summary {
+        devices,
+        active_alerts,
+        traffic: Traffic { rx_bps, tx_bps },
+        top_interfaces,
+    }))
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct Interface {
+    id: Uuid,
+    device_id: Uuid,
+    if_index: i32,
+    if_name: Option<String>,
+    if_descr: Option<String>,
+    if_alias: Option<String>,
+    mac_address: Option<String>,
+    speed_bps: Option<i64>,
+    admin_status: Option<i16>,
+    oper_status: Option<i16>,
+    is_monitored: bool,
+    #[serde(with = "time::serde::rfc3339::option")]
+    last_seen_at: Option<OffsetDateTime>,
+    #[sqlx(flatten)]
+    latest: Latest,
+}
+
+/// Sampel terakhir; kosong bila belum pernah diambil.
+#[derive(Serialize, sqlx::FromRow)]
+struct Latest {
+    #[serde(with = "time::serde::rfc3339::option")]
+    collected_at: Option<OffsetDateTime>,
+    rx_bps: Option<i64>,
+    tx_bps: Option<i64>,
+    rx_errors: Option<i64>,
+    tx_errors: Option<i64>,
+    rx_discards: Option<i64>,
+    tx_discards: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct InterfaceList {
+    items: Vec<Interface>,
+    total: i64,
+}
+
+macro_rules! select_interface {
+    ($tail:literal) => {
+        concat!(
+            "SELECT i.id, i.device_id, i.if_index, i.if_name, i.if_descr, i.if_alias,
+                    i.mac_address::text AS mac_address, i.speed_bps, i.admin_status,
+                    i.oper_status, i.is_monitored, i.last_seen_at, m.collected_at, m.rx_bps,
+                    m.tx_bps, m.rx_errors, m.tx_errors, m.rx_discards, m.tx_discards
+             FROM interfaces i
+             LEFT JOIN LATERAL (
+                 SELECT * FROM interface_metrics WHERE interface_id = i.id
+                 ORDER BY collected_at DESC LIMIT 1
+             ) m ON true ",
+            $tail
+        )
+    };
+}
+
+async fn require(db: &PgPool, query: &'static str, id: Uuid) -> ApiResult<()> {
+    sqlx::query_scalar::<_, bool>(query)
+        .bind(id)
+        .fetch_one(db)
+        .await?
+        .then_some(())
+        .ok_or(ApiError::NotFound)
+}
+
+const DEVICE_EXISTS: &str = "SELECT EXISTS (SELECT FROM devices WHERE id = $1)";
+const INTERFACE_EXISTS: &str = "SELECT EXISTS (SELECT FROM interfaces WHERE id = $1)";
+
+pub async fn interfaces(
+    _: CurrentUser,
+    State(state): State<AppState>,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiQuery(page): ApiQuery<Page>,
+) -> ApiResult<Json<InterfaceList>> {
+    require(&state.db, DEVICE_EXISTS, id).await?;
+    let items = sqlx::query_as(select_interface!(
+        "WHERE i.device_id = $1 ORDER BY i.if_index LIMIT $2 OFFSET $3"
+    ))
+    .bind(id)
+    .bind(page.limit)
+    .bind(page.offset)
+    .fetch_all(&state.db)
+    .await?;
+    let total = sqlx::query_scalar("SELECT count(*) FROM interfaces WHERE device_id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    Ok(Json(InterfaceList { items, total }))
+}
+
+#[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct InterfacePatch {
+    is_monitored: bool,
+}
+
+pub async fn set_monitored(
+    Operator(actor): Operator,
+    State(state): State<AppState>,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(input): ApiJson<InterfacePatch>,
+) -> ApiResult<Json<Interface>> {
+    let updated = sqlx::query("UPDATE interfaces SET is_monitored = $2 WHERE id = $1")
+        .bind(id)
+        .bind(input.is_monitored)
+        .execute(&state.db)
+        .await?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::NotFound);
+    }
+    tracing::info!(actor = %actor.id, interface = %id, monitored = input.is_monitored, "pemantauan interface diubah");
+    let interface = sqlx::query_as(select_interface!("WHERE i.id = $1"))
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok(Json(interface))
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+enum Bucket {
+    #[serde(rename = "1m")]
+    Minute,
+    #[serde(rename = "5m")]
+    FiveMinutes,
+    #[serde(rename = "1h")]
+    Hour,
+    #[serde(rename = "1d")]
+    Day,
+}
+
+impl Bucket {
+    const ALL: [Self; 4] = [Self::Minute, Self::FiveMinutes, Self::Hour, Self::Day];
+
+    fn length(self) -> Duration {
+        match self {
+            Self::Minute => Duration::MINUTE,
+            Self::FiveMinutes => Duration::minutes(5),
+            Self::Hour => Duration::HOUR,
+            Self::Day => Duration::DAY,
+        }
+    }
+}
+
+const MAX_POINTS: i64 = 1500;
+const MAX_RANGE: Duration = Duration::days(366);
+
+/// Bawaan: satu jam terakhir, dengan bucket terkecil yang muat.
+#[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct RangeQuery {
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    from: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    to: Option<OffsetDateTime>,
+    bucket: Option<Bucket>,
+}
+
+struct Range {
+    from: OffsetDateTime,
+    to: OffsetDateTime,
+    bucket: Bucket,
+}
+
+impl TryFrom<RangeQuery> for Range {
+    type Error = ApiError;
+
+    fn try_from(query: RangeQuery) -> Result<Self, ApiError> {
+        let to = query.to.unwrap_or_else(OffsetDateTime::now_utc);
+        let from = match query.from {
+            Some(from) => from,
+            None => to
+                .checked_sub(Duration::HOUR)
+                .ok_or_else(|| ApiError::field("to", "di luar rentang"))?,
+        };
+        let length = to - from;
+        if !length.is_positive() {
+            return Err(ApiError::field("from", "harus sebelum `to`"));
+        }
+        if length > MAX_RANGE {
+            return Err(ApiError::field("from", "rentang maksimal 366 hari"));
+        }
+        let fits = |b: Bucket| length.whole_seconds() / b.length().whole_seconds() <= MAX_POINTS;
+        let bucket = match query.bucket {
+            Some(bucket) if fits(bucket) => bucket,
+            Some(_) => {
+                return Err(ApiError::field("bucket", "terlalu kecil untuk rentang ini"));
+            }
+            None => Bucket::ALL
+                .into_iter()
+                .find(|b| fits(*b))
+                .unwrap_or(Bucket::Day),
+        };
+        Ok(Self { from, to, bucket })
+    }
+}
+
+#[derive(Serialize)]
+pub struct Series<T> {
+    #[serde(with = "time::serde::rfc3339")]
+    from: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    to: OffsetDateTime,
+    bucket: Bucket,
+    points: Vec<T>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct DevicePoint {
+    #[serde(with = "time::serde::rfc3339")]
+    at: OffsetDateTime,
+    availability_percent: f64,
+    rtt_ms: Option<f64>,
+    rtt_ms_max: Option<f64>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct InterfacePoint {
+    #[serde(with = "time::serde::rfc3339")]
+    at: OffsetDateTime,
+    rx_bps: Option<i64>,
+    tx_bps: Option<i64>,
+    rx_bps_max: Option<i64>,
+    tx_bps_max: Option<i64>,
+    /// Kenaikan counter dalam bucket ini.
+    errors: Option<i64>,
+    discards: Option<i64>,
+    /// Bagian waktu dengan oper status `up`.
+    up_percent: Option<f64>,
+}
+
+async fn series<T>(
+    db: &PgPool,
+    query: &'static str,
+    id: Uuid,
+    range: Range,
+) -> ApiResult<Json<Series<T>>>
+where
+    T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+{
+    let points = sqlx::query_as(query)
+        .bind(id)
+        .bind(range.from)
+        .bind(range.to)
+        .bind(range.bucket.length().as_seconds_f64())
+        .fetch_all(db)
+        .await?;
+    Ok(Json(Series {
+        from: range.from,
+        to: range.to,
+        bucket: range.bucket,
+        points,
+    }))
+}
+
+pub async fn device_metrics(
+    _: CurrentUser,
+    State(state): State<AppState>,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<RangeQuery>,
+) -> ApiResult<Json<Series<DevicePoint>>> {
+    let range = Range::try_from(query)?;
+    require(&state.db, DEVICE_EXISTS, id).await?;
+    series(
+        &state.db,
+        "SELECT date_bin(make_interval(secs => $4), collected_at, 'epoch') AS at,
+                100.0::float8 * count(*) FILTER (WHERE is_reachable) / count(*)
+                    AS availability_percent,
+                avg(rtt_ms)::float8 AS rtt_ms, max(rtt_ms)::float8 AS rtt_ms_max
+         FROM device_metrics
+         WHERE device_id = $1 AND collected_at >= $2 AND collected_at < $3
+         GROUP BY 1 ORDER BY 1",
+        id,
+        range,
+    )
+    .await
+}
+
+pub async fn interface_metrics(
+    _: CurrentUser,
+    State(state): State<AppState>,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<RangeQuery>,
+) -> ApiResult<Json<Series<InterfacePoint>>> {
+    let range = Range::try_from(query)?;
+    require(&state.db, INTERFACE_EXISTS, id).await?;
+    // Counter yang turun berarti reset, jadi kenaikannya dihitung nol.
+    series(
+        &state.db,
+        "SELECT date_bin(make_interval(secs => $4), collected_at, 'epoch') AS at,
+                avg(rx_bps)::bigint AS rx_bps, avg(tx_bps)::bigint AS tx_bps,
+                max(rx_bps) AS rx_bps_max, max(tx_bps) AS tx_bps_max,
+                sum(errors)::bigint AS errors, sum(discards)::bigint AS discards,
+                100.0::float8 * count(*) FILTER (WHERE oper_status = 1)
+                    / nullif(count(oper_status), 0) AS up_percent
+         FROM (
+             SELECT collected_at, rx_bps, tx_bps, oper_status,
+                    greatest(rx_errors - lag(rx_errors) OVER w, 0)
+                        + greatest(tx_errors - lag(tx_errors) OVER w, 0) AS errors,
+                    greatest(rx_discards - lag(rx_discards) OVER w, 0)
+                        + greatest(tx_discards - lag(tx_discards) OVER w, 0) AS discards
+             FROM interface_metrics
+             WHERE interface_id = $1 AND collected_at >= $2 AND collected_at < $3
+             WINDOW w AS (ORDER BY collected_at)
+         ) samples
+         GROUP BY 1 ORDER BY 1",
+        id,
+        range,
+    )
+    .await
+}

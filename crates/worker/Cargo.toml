@@ -1,0 +1,25 @@
+[package]
+name = "nms-worker"
+description = "Worker polling SNMP NMS"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+nms-shared = { workspace = true }
+# native-tls: Schannel di Windows, OpenSSL di Linux; rustls butuh compiler C di Windows.
+reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
+secrecy = { workspace = true }
+serde_json = "1"
+sqlx = { workspace = true }
+time = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+axum = "0.8"
+async-snmp = { workspace = true, features = ["agent"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,443 @@
+//! Satu-satunya pintu ke library SNMP. Kode lain tidak boleh memakai `async_snmp` langsung.
+
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::time::Duration;
+
+use async_snmp::{Auth, Client, Oid, RejectionReason, Retry, UsmConfig, Value, WalkOptions, oid};
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+pub enum SnmpVersion {
+    V2c,
+    V3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "camelCase")]
+#[sqlx(type_name = "text", rename_all = "camelCase")]
+pub enum SecurityLevel {
+    NoAuthNoPriv,
+    AuthNoPriv,
+    AuthPriv,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+pub enum AuthProtocol {
+    Md5,
+    Sha1,
+    Sha224,
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+/// Akhiran `c`: perpanjangan kunci Reeder/Cisco. Tanpa `c`: Blumenthal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+pub enum PrivProtocol {
+    Des,
+    Aes128,
+    Aes192,
+    Aes256,
+    Aes192c,
+    Aes256c,
+}
+
+#[derive(Clone)]
+pub struct Key<P> {
+    pub protocol: P,
+    pub password: SecretString,
+}
+
+#[derive(Clone)]
+pub enum V3Security {
+    NoAuthNoPriv,
+    AuthNoPriv(Key<AuthProtocol>),
+    AuthPriv(Key<AuthProtocol>, Key<PrivProtocol>),
+}
+
+/// Sengaja tanpa `Debug` agar tidak bisa tercetak ke log.
+#[derive(Clone)]
+pub enum Credentials {
+    V2c {
+        community: SecretString,
+    },
+    V3 {
+        username: String,
+        security: V3Security,
+    },
+}
+
+impl Credentials {
+    pub fn version(&self) -> SnmpVersion {
+        match self {
+            Self::V2c { .. } => SnmpVersion::V2c,
+            Self::V3 { .. } => SnmpVersion::V3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SnmpError {
+    #[error("nama host tidak bisa diterjemahkan ke alamat IP")]
+    Resolve,
+    #[error("alamat tujuan tidak diizinkan")]
+    ForbiddenAddress,
+    #[error("tidak ada balasan dari perangkat")]
+    Timeout,
+    #[error("perangkat menolak username SNMPv3")]
+    UnknownUser,
+    #[error("perangkat menolak password autentikasi SNMPv3")]
+    WrongAuth,
+    #[error("kredensial SNMP tidak valid: {0}")]
+    InvalidCredentials(String),
+    #[error("kesalahan SNMP: {0}")]
+    Protocol(String),
+}
+
+impl From<Box<async_snmp::Error>> for SnmpError {
+    fn from(error: Box<async_snmp::Error>) -> Self {
+        // Pembungkus error library bersifat Box, jadi downcast pada rantai `source` meleset.
+        let async_snmp::Error::Timeout(timeout) = error.exchange_source() else {
+            return Self::Protocol(error.to_string());
+        };
+        match timeout.rejections().map(|r| r.representative().reason()) {
+            Some(RejectionReason::UnverifiedUnknownUserName { .. }) => Self::UnknownUser,
+            Some(RejectionReason::UnverifiedWrongDigest { .. }) => Self::WrongAuth,
+            _ => Self::Timeout,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SystemInfo {
+    pub descr: Option<String>,
+    pub object_id: Option<String>,
+    pub uptime_cs: Option<u32>,
+    pub contact: Option<String>,
+    pub name: Option<String>,
+    pub location: Option<String>,
+}
+
+/// Alamat yang tidak mungkin milik satu perangkat.
+pub fn is_allowed_address(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    let broadcast = matches!(ip, IpAddr::V4(v4) if v4.is_broadcast());
+    !(ip.is_unspecified() || ip.is_multicast() || broadcast)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Policy {
+    pub timeout: Duration,
+    pub retries: u32,
+}
+
+/// Nilai counter beserta lebarnya, supaya Counter32 tidak dibandingkan dengan Counter64.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counter {
+    pub value: u64,
+    pub wide: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InterfaceSample {
+    pub index: i32,
+    pub name: Option<String>,
+    pub descr: Option<String>,
+    pub alias: Option<String>,
+    pub mac: Option<[u8; 6]>,
+    pub speed_bps: Option<i64>,
+    pub admin_status: Option<i16>,
+    pub oper_status: Option<i16>,
+    pub rx: Option<Counter>,
+    pub tx: Option<Counter>,
+    pub rx_errors: Option<u32>,
+    pub tx_errors: Option<u32>,
+    pub rx_discards: Option<u32>,
+    pub tx_discards: Option<u32>,
+}
+
+/// Uji koneksi dan kredensial sekali jalan.
+pub async fn probe(
+    host: &str,
+    port: u16,
+    credentials: &Credentials,
+    timeout: Duration,
+    retries: u32,
+) -> Result<SystemInfo, SnmpError> {
+    Session::connect(host, port, credentials, Policy { timeout, retries })
+        .await?
+        .system()
+        .await
+}
+
+/// Sesi ke satu perangkat. Pakai ulang antar-polling: derivasi kunci v3 mahal.
+pub struct Session {
+    client: Client,
+}
+
+const MAX_REPETITIONS: u32 = 25;
+/// Batas baris per kolom agar perangkat yang rusak tidak menghabiskan memori.
+const MAX_ROWS: usize = 10_000;
+
+impl Session {
+    pub async fn connect(
+        host: &str,
+        port: u16,
+        credentials: &Credentials,
+        policy: Policy,
+    ) -> Result<Self, SnmpError> {
+        let addr = tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|_| SnmpError::Resolve)?
+            // Utamakan IPv4: agen SNMP di switch jarang mendengarkan IPv6.
+            .min_by_key(|a| a.is_ipv6())
+            .ok_or(SnmpError::Resolve)?;
+        if !is_allowed_address(addr.ip()) {
+            return Err(SnmpError::ForbiddenAddress);
+        }
+        let retry = Retry::exponential(policy.retries)
+            .initial_delay(Duration::from_millis(100))
+            .max_delay(Duration::from_secs(1))
+            .jitter(0.25)
+            .build()
+            .map_err(|e| SnmpError::Protocol(e.to_string()))?;
+        let client = Client::builder(addr, auth(credentials)?)
+            .request_timeout(policy.timeout)
+            .retry(retry)
+            .walk_options(WalkOptions {
+                max_repetitions: MAX_REPETITIONS,
+                result_limit: Some(MAX_ROWS),
+                ..WalkOptions::default()
+            })
+            .connect()
+            .await?;
+        Ok(Self { client })
+    }
+
+    /// Grup `system`.
+    pub async fn system(&self) -> Result<SystemInfo, SnmpError> {
+        let scalars: Vec<Oid> = (1..=6)
+            .map(|n| oid!(1, 3, 6, 1, 2, 1, 1).child(n).child(0))
+            .collect();
+        let response = self.client.get_many(&scalars).await?;
+        let get = |n: usize| {
+            response
+                .varbinds
+                .iter()
+                .find(|vb| vb.oid == scalars[n - 1])
+                .map(|vb| &vb.value)
+        };
+        let text = |n| get(n).and_then(Value::as_bytes).map(clean_text);
+        Ok(SystemInfo {
+            descr: text(1),
+            object_id: match get(2) {
+                Some(Value::ObjectIdentifier(id)) => Some(id.to_string()),
+                _ => None,
+            },
+            uptime_cs: match get(3) {
+                Some(Value::TimeTicks(ticks)) => Some(*ticks),
+                _ => None,
+            },
+            contact: text(4),
+            name: text(5),
+            location: text(6),
+        })
+    }
+
+    /// Satu kolom tabel, dipetakan dari ifIndex. Kolom yang tidak didukung menjadi kosong.
+    async fn column(&self, table: &Oid, column: u32) -> Result<BTreeMap<i32, Value>, SnmpError> {
+        let root = table.child(column);
+        let rows = self
+            .client
+            .bulk_walk_default(root.clone())?
+            .collect()
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|vb| match vb.oid.as_ref().strip_prefix(root.as_ref())? {
+                [index] => Some((i32::try_from(*index).ok().filter(|i| *i > 0)?, vb.value)),
+                _ => None,
+            })
+            .collect())
+    }
+
+    /// IF-MIB. Counter 64-bit diutamakan, 32-bit hanya untuk interface yang tidak memilikinya.
+    pub async fn interfaces(&self) -> Result<Vec<InterfaceSample>, SnmpError> {
+        let if_table = oid!(1, 3, 6, 1, 2, 1, 2, 2, 1);
+        let if_x_table = oid!(1, 3, 6, 1, 2, 1, 31, 1, 1, 1);
+        // Counter octet dibaca lebih dulu supaya jarak antar-sampel konsisten.
+        let hc_in = self.column(&if_x_table, 6).await?;
+        let hc_out = self.column(&if_x_table, 10).await?;
+        let descr = self.column(&if_table, 2).await?;
+        let complete = |hc: &BTreeMap<i32, Value>| descr.keys().all(|i| hc.contains_key(i));
+        let (low_in, low_out) = if complete(&hc_in) && complete(&hc_out) {
+            (BTreeMap::new(), BTreeMap::new())
+        } else {
+            (
+                self.column(&if_table, 10).await?,
+                self.column(&if_table, 16).await?,
+            )
+        };
+        let speed = self.column(&if_table, 5).await?;
+        let mac = self.column(&if_table, 6).await?;
+        let admin = self.column(&if_table, 7).await?;
+        let oper = self.column(&if_table, 8).await?;
+        let rx_discards = self.column(&if_table, 13).await?;
+        let rx_errors = self.column(&if_table, 14).await?;
+        let tx_discards = self.column(&if_table, 19).await?;
+        let tx_errors = self.column(&if_table, 20).await?;
+        let name = self.column(&if_x_table, 1).await?;
+        let high_speed = self.column(&if_x_table, 15).await?;
+        let alias = self.column(&if_x_table, 18).await?;
+
+        Ok(descr
+            .iter()
+            .map(|(index, descr)| InterfaceSample {
+                index: *index,
+                name: text(name.get(index)),
+                descr: text(Some(descr)),
+                alias: text(alias.get(index)),
+                mac: mac
+                    .get(index)
+                    .and_then(Value::as_bytes)
+                    .and_then(|b| b.try_into().ok()),
+                speed_bps: speed_bps(high_speed.get(index), speed.get(index)),
+                admin_status: status(admin.get(index)),
+                oper_status: status(oper.get(index)),
+                rx: octets(hc_in.get(index), low_in.get(index)),
+                tx: octets(hc_out.get(index), low_out.get(index)),
+                rx_errors: unsigned(rx_errors.get(index)),
+                tx_errors: unsigned(tx_errors.get(index)),
+                rx_discards: unsigned(rx_discards.get(index)),
+                tx_discards: unsigned(tx_discards.get(index)),
+            })
+            .collect())
+    }
+}
+
+fn text(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_bytes)
+        .map(clean_text)
+        .filter(|t| !t.is_empty())
+}
+
+fn unsigned(value: Option<&Value>) -> Option<u32> {
+    match value {
+        Some(Value::Counter32(v) | Value::Gauge32(v)) => Some(*v),
+        _ => None,
+    }
+}
+
+fn status(value: Option<&Value>) -> Option<i16> {
+    match value {
+        Some(Value::Integer(v)) => i16::try_from(*v).ok(),
+        _ => None,
+    }
+}
+
+fn octets(high: Option<&Value>, low: Option<&Value>) -> Option<Counter> {
+    match (high, low) {
+        (Some(Value::Counter64(value)), _) => Some(Counter {
+            value: *value,
+            wide: true,
+        }),
+        (_, low) => unsigned(low).map(|value| Counter {
+            value: value.into(),
+            wide: false,
+        }),
+    }
+}
+
+/// `ifHighSpeed` dalam Mbps; `ifSpeed` mentok di u32::MAX untuk link di atas 4,29 Gbps.
+fn speed_bps(high: Option<&Value>, low: Option<&Value>) -> Option<i64> {
+    match (unsigned(high), unsigned(low)) {
+        (Some(mbps), _) if mbps > 0 => Some(i64::from(mbps) * 1_000_000),
+        (_, Some(bps)) if bps > 0 && bps < u32::MAX => Some(bps.into()),
+        _ => None,
+    }
+}
+
+/// PostgreSQL menolak NUL dalam teks, dan beberapa perangkat mengirimnya sebagai penutup string.
+fn clean_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace('\0', "")
+}
+
+fn auth(credentials: &Credentials) -> Result<Auth, SnmpError> {
+    let (username, security) = match credentials {
+        Credentials::V2c { community } => return Ok(Auth::v2c(community.expose_secret())),
+        Credentials::V3 { username, security } => (username, security),
+    };
+    let config = UsmConfig::new(username.clone());
+    match security {
+        V3Security::NoAuthNoPriv => return Ok(Auth::usm(username)),
+        V3Security::AuthNoPriv(auth) => {
+            config.auth(auth.protocol.into(), auth.password.expose_secret())
+        }
+        V3Security::AuthPriv(auth, privacy) => config.auth_priv(
+            auth.protocol.into(),
+            auth.password.expose_secret(),
+            privacy.protocol.into(),
+            privacy.password.expose_secret(),
+        ),
+    }
+    .map(Into::into)
+    .map_err(|e| SnmpError::InvalidCredentials(e.to_string()))
+}
+
+impl From<AuthProtocol> for async_snmp::AuthProtocol {
+    fn from(protocol: AuthProtocol) -> Self {
+        match protocol {
+            AuthProtocol::Md5 => Self::Md5,
+            AuthProtocol::Sha1 => Self::Sha1,
+            AuthProtocol::Sha224 => Self::Sha224,
+            AuthProtocol::Sha256 => Self::Sha256,
+            AuthProtocol::Sha384 => Self::Sha384,
+            AuthProtocol::Sha512 => Self::Sha512,
+        }
+    }
+}
+
+impl From<PrivProtocol> for async_snmp::PrivProtocol {
+    fn from(protocol: PrivProtocol) -> Self {
+        match protocol {
+            PrivProtocol::Des => Self::Des,
+            PrivProtocol::Aes128 => Self::Aes128,
+            PrivProtocol::Aes192 => Self::Aes192Blumenthal,
+            PrivProtocol::Aes256 => Self::Aes256Blumenthal,
+            PrivProtocol::Aes192c => Self::Aes192Reeder,
+            PrivProtocol::Aes256c => Self::Aes256Reeder,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_addresses_that_are_not_a_single_device() -> Result<(), std::net::AddrParseError> {
+        for bad in [
+            "0.0.0.0",
+            "255.255.255.255",
+            "224.0.0.1",
+            "::",
+            "ff02::1",
+            "::ffff:0.0.0.0",
+        ] {
+            assert!(!is_allowed_address(bad.parse()?), "{bad}");
+        }
+        for good in ["10.0.0.1", "192.168.1.2", "127.0.0.1", "2001:db8::1"] {
+            assert!(is_allowed_address(good.parse()?), "{good}");
+        }
+        Ok(())
+    }
+}

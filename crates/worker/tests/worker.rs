@@ -1,0 +1,503 @@
+//! Worker terhadap agen SNMP lokal dan database sungguhan.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use async_snmp::agent::Agent;
+use async_snmp::handler::{
+    BoxFuture, GetNextResult, GetResult, HandlerResult, MibHandler, RequestContext,
+};
+use async_snmp::{ListenerSource, Oid, Value, VarBind, oid};
+use nms_shared::credentials;
+use nms_shared::crypto::SecretCipher;
+use nms_shared::snmp::{Credentials, Policy};
+use nms_worker::poll::{DeviceState, Poller, Target};
+use nms_worker::rules::Rules;
+use nms_worker::{retention, scheduler};
+use sqlx::PgPool;
+use sqlx::postgres::PgListener;
+use tokio::net::UdpSocket;
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Clone, Default)]
+struct Mib(Arc<Mutex<BTreeMap<Vec<u32>, Value>>>);
+
+impl Mib {
+    /// Dua interface 1 Gbps; yang pertama punya counter 64-bit, yang kedua hanya 32-bit.
+    fn switch() -> Self {
+        let mib = Self::default();
+        mib.set(&[1, 1, 0], Value::OctetString("Switch uji".into()));
+        mib.set(&[1, 3, 0], Value::TimeTicks(1000));
+        mib.set(&[1, 5, 0], Value::OctetString("SW-01".into()));
+        for i in 1..=2 {
+            mib.set(
+                &[2, 2, 1, 2, i],
+                Value::OctetString(format!("port {i}").into()),
+            );
+            mib.set(&[2, 2, 1, 5, i], Value::Gauge32(1_000_000_000));
+            mib.set(
+                &[2, 2, 1, 6, i],
+                Value::OctetString(vec![0, 1, 2, 3, 4, 5].into()),
+            );
+            mib.set(&[2, 2, 1, 7, i], Value::Integer(1));
+            mib.set(&[2, 2, 1, 8, i], Value::Integer(1));
+            mib.set(&[2, 2, 1, 10, i], Value::Counter32(1000));
+            mib.set(&[2, 2, 1, 16, i], Value::Counter32(1000));
+            mib.set(&[2, 2, 1, 14, i], Value::Counter32(0));
+        }
+        mib.set(&[31, 1, 1, 1, 1, 1], Value::OctetString("Gi0/1".into()));
+        mib.set(
+            &[31, 1, 1, 1, 6, 1],
+            Value::Counter64(u64::MAX - 1_000_000_000_000),
+        );
+        mib.set(&[31, 1, 1, 1, 10, 1], Value::Counter64(0));
+        mib
+    }
+
+    fn set(&self, suffix: &[u32], value: Value) {
+        let mut key = vec![1, 3, 6, 1, 2, 1];
+        key.extend(suffix);
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, value);
+    }
+}
+
+impl MibHandler for Mib {
+    fn get<'a>(
+        &'a self,
+        _: &'a RequestContext,
+        oid: &'a Oid,
+    ) -> BoxFuture<'a, HandlerResult<GetResult>> {
+        let map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = map
+            .get(oid.as_ref())
+            .cloned()
+            .map_or(GetResult::NoSuchObject, GetResult::Value);
+        Box::pin(async { Ok(found) })
+    }
+
+    fn get_next<'a>(
+        &'a self,
+        _: &'a RequestContext,
+        prefix: &'a Oid,
+        after: &'a Oid,
+        before: Option<&'a Oid>,
+    ) -> BoxFuture<'a, HandlerResult<GetNextResult>> {
+        let map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let cursor = after.as_ref().max(prefix.as_ref()).to_vec();
+        let found = map
+            .range((
+                std::ops::Bound::Excluded(cursor),
+                std::ops::Bound::Unbounded,
+            ))
+            .next()
+            .map(|(k, v)| (Oid::from(k.as_slice()), v.clone()))
+            .filter(|(o, _)| o.starts_with(prefix) && before.is_none_or(|b| o < b))
+            .map_or(GetNextResult::EndOfMibView, |(o, v)| {
+                GetNextResult::Value(VarBind::new(o, v))
+            });
+        Box::pin(async { Ok(found) })
+    }
+}
+
+/// Agen berhenti saat `Running` di-drop.
+struct Running {
+    port: u16,
+    _runtime: Runtime,
+}
+
+struct Runtime(Option<tokio::runtime::Runtime>);
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+fn agent(mib: &Mib, port: u16) -> AnyResult<Running> {
+    let mib = Arc::new(mib.clone());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let (send, receive) = std::sync::mpsc::channel();
+    runtime.spawn(async move {
+        let running = Agent::builder()
+            .listener(ListenerSource::udp(format!("127.0.0.1:{port}")))
+            .community(b"public")
+            .read_handler(oid!(1, 3, 6, 1, 2, 1), mib)
+            .allow_all_access()
+            .spawn()
+            .await;
+        match running {
+            Ok(running) => {
+                let port = running
+                    .agent()
+                    .bound_addresses()
+                    .first()
+                    .map(|a| a.local_addr.port());
+                let _ = send.send(port.ok_or_else(|| "agen tanpa listener".to_owned()));
+                let _ = running.join().await;
+            }
+            Err(error) => {
+                let _ = send.send(Err(error.to_string()));
+            }
+        }
+    });
+    let port = receive.recv_timeout(Duration::from_secs(5))??;
+    Ok(Running {
+        port,
+        _runtime: Runtime(Some(runtime)),
+    })
+}
+
+fn poller(db: &PgPool) -> AnyResult<Poller> {
+    Ok(Poller {
+        db: db.clone(),
+        cipher: SecretCipher::from_base64(&"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY=".into())?,
+        policy: Policy {
+            timeout: Duration::from_millis(300),
+            retries: 0,
+        },
+    })
+}
+
+async fn device(poller: &Poller, name: &str, port: u16) -> AnyResult<Uuid> {
+    let mut tx = poller.db.begin().await?;
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO devices (name, hostname_or_ip, snmp_version, snmp_port)
+         VALUES ($1, '127.0.0.1', 'v2c', $2) RETURNING id",
+    )
+    .bind(name)
+    .bind(i32::from(port))
+    .fetch_one(&mut *tx)
+    .await?;
+    let community = Credentials::V2c {
+        community: "public".into(),
+    };
+    credentials::store(&mut tx, &poller.cipher, id, &community).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+struct Fixture {
+    poller: Poller,
+    id: Uuid,
+    state: DeviceState,
+}
+
+impl Fixture {
+    async fn new(db: &PgPool, port: u16) -> AnyResult<Self> {
+        let poller = poller(db)?;
+        let id = device(&poller, "sw", port).await?;
+        Ok(Self {
+            poller,
+            id,
+            state: DeviceState::default(),
+        })
+    }
+
+    async fn poll(&mut self) -> AnyResult<()> {
+        let target: Target = sqlx::query_as(
+            "SELECT d.id, d.name, d.poll_interval_sec, d.hostname_or_ip, d.snmp_port,
+                    c.updated_at AS credentials_updated_at
+             FROM devices d JOIN device_snmp_credentials c ON c.device_id = d.id WHERE d.id = $1",
+        )
+        .bind(self.id)
+        .fetch_one(&self.poller.db)
+        .await?;
+        let rules = Rules::load(&self.poller.db).await?;
+        self.poller.poll(&target, &mut self.state, &rules).await;
+        Ok(())
+    }
+
+    async fn status(&self) -> AnyResult<String> {
+        Ok(
+            sqlx::query_scalar("SELECT status FROM devices WHERE id = $1")
+                .bind(self.id)
+                .fetch_one(&self.poller.db)
+                .await?,
+        )
+    }
+
+    /// (aturan, status) dari semua alert, terlama dulu.
+    async fn alerts(&self) -> AnyResult<Vec<(String, String)>> {
+        Ok(
+            sqlx::query_as("SELECT rule_type, status FROM alerts ORDER BY triggered_at, rule_type")
+                .fetch_all(&self.poller.db)
+                .await?,
+        )
+    }
+
+    /// (rx_octets, rx_bps) terbaru untuk satu ifIndex.
+    async fn latest(&self, index: i32) -> AnyResult<(String, Option<i64>)> {
+        Ok(sqlx::query_as(
+            "SELECT m.rx_octets::text, m.rx_bps FROM interface_metrics m
+             JOIN interfaces i ON i.id = m.interface_id
+             WHERE i.if_index = $1 ORDER BY m.id DESC LIMIT 1",
+        )
+        .bind(index)
+        .fetch_one(&self.poller.db)
+        .await?)
+    }
+}
+
+fn pair(rule: &str, status: &str) -> (String, String) {
+    (rule.into(), status.into())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn stores_inventory_and_traffic(db: PgPool) -> AnyResult<()> {
+    let mib = Mib::switch();
+    let agent = agent(&mib, 0)?;
+    let mut f = Fixture::new(&db, agent.port).await?;
+    f.poll().await?;
+    assert_eq!(f.status().await?, "up");
+    let inventory: Vec<(i32, Option<String>, String, String, i64)> = sqlx::query_as(
+        "SELECT if_index, if_name, if_descr, mac_address::text, speed_bps FROM interfaces ORDER BY 1",
+    )
+    .fetch_all(&db)
+    .await?;
+    let mac = "00:01:02:03:04:05".to_owned();
+    assert_eq!(
+        inventory,
+        [
+            (
+                1,
+                Some("Gi0/1".into()),
+                "port 1".into(),
+                mac.clone(),
+                1_000_000_000
+            ),
+            (2, None, "port 2".into(), mac, 1_000_000_000),
+        ]
+    );
+    // Sampel pertama belum punya pembanding, dan Counter64 besar tersimpan utuh.
+    let start = u64::MAX - 1_000_000_000_000;
+    assert_eq!(f.latest(1).await?, (start.to_string(), None));
+
+    mib.set(&[1, 3, 0], Value::TimeTicks(2000));
+    mib.set(&[31, 1, 1, 1, 6, 1], Value::Counter64(start + 5_000_000));
+    mib.set(&[2, 2, 1, 10, 2], Value::Counter32(6000));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    f.poll().await?;
+    let (_, wide) = f.latest(1).await?;
+    let (_, narrow) = f.latest(2).await?;
+    let (wide, narrow) = (wide.ok_or("rx 64-bit")?, narrow.ok_or("rx 32-bit")?);
+    // 5 MB dalam sedikitnya 0,5 detik: paling banyak 80 Mbps.
+    assert!((8_000_000..=80_000_000).contains(&wide), "{wide}");
+    assert!((8_000..=80_000).contains(&narrow), "{narrow}");
+
+    // Reboot: counter malah lebih besar, tetapi sysUpTime turun.
+    mib.set(&[1, 3, 0], Value::TimeTicks(5));
+    mib.set(&[31, 1, 1, 1, 6, 1], Value::Counter64(start + 9_000_000));
+    f.poll().await?;
+    assert_eq!(f.latest(1).await?.1, None);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn outage_raises_one_alert_and_recovery_resolves_it(db: PgPool) -> AnyResult<()> {
+    let mib = Mib::switch();
+    let running = agent(&mib, 0)?;
+    let port = running.port;
+    let mut f = Fixture::new(&db, port).await?;
+    let mut events = PgListener::connect_with(&db).await?;
+    events.listen("nms_events").await?;
+    f.poll().await?;
+    drop(running);
+
+    f.poll().await?;
+    f.poll().await?;
+    assert_eq!(f.status().await?, "up");
+    assert!(f.alerts().await?.is_empty());
+    for _ in 0..3 {
+        f.poll().await?;
+        assert_eq!(f.status().await?, "down");
+        assert_eq!(f.alerts().await?, [pair("device_down", "open")]);
+    }
+
+    let mut back = agent(&mib, port);
+    for _ in 0..20 {
+        if back.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        back = agent(&mib, port);
+    }
+    let _back = back?;
+    f.poll().await?;
+    assert_eq!(f.status().await?, "up");
+    assert_eq!(f.alerts().await?, [pair("device_down", "resolved")]);
+
+    let mut seen = Vec::new();
+    while let Ok(event) = tokio::time::timeout(Duration::from_millis(300), events.recv()).await {
+        seen.push(event?.payload().to_owned());
+    }
+    for expected in [
+        r#""status":"down""#,
+        r#""status":"up""#,
+        r#""type":"alerts""#,
+        r#""type":"metrics""#,
+    ] {
+        assert!(seen.iter().any(|e| e.contains(expected)), "{expected}");
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn interface_alerts(db: PgPool) -> AnyResult<()> {
+    let mib = Mib::switch();
+    // Port 2 sudah mati sejak awal: tidak boleh menimbulkan alert.
+    mib.set(&[2, 2, 1, 8, 2], Value::Integer(2));
+    let agent = agent(&mib, 0)?;
+    let mut f = Fixture::new(&db, agent.port).await?;
+    f.poll().await?;
+    f.poll().await?;
+    assert!(f.alerts().await?.is_empty());
+
+    mib.set(&[2, 2, 1, 8, 1], Value::Integer(2));
+    mib.set(&[2, 2, 1, 14, 1], Value::Counter32(100_000));
+    f.poll().await?;
+    let down_and_errors = [
+        pair("interface_down", "open"),
+        pair("interface_errors", "open"),
+    ];
+    assert_eq!(f.alerts().await?, down_and_errors);
+    // Kondisi link berlanjut, error berhenti.
+    f.poll().await?;
+    assert_eq!(
+        f.alerts().await?,
+        [
+            pair("interface_down", "open"),
+            pair("interface_errors", "resolved")
+        ]
+    );
+    mib.set(&[2, 2, 1, 8, 1], Value::Integer(1));
+    f.poll().await?;
+    assert!(
+        f.alerts()
+            .await?
+            .iter()
+            .all(|(_, status)| status == "resolved")
+    );
+
+    // 1 GB dalam hitungan milidetik melampaui 80% dari 1 Gbps.
+    let value = u64::MAX - 1_000_000_000_000 + 100_000_000_000;
+    mib.set(&[31, 1, 1, 1, 6, 1], Value::Counter64(value));
+    f.poll().await?;
+    let alerts = f.alerts().await?;
+    assert_eq!(alerts.last(), Some(&pair("high_utilization", "open")));
+
+    // Tidak dipantau: alert selesai dan metrik berhenti.
+    sqlx::query("UPDATE interfaces SET is_monitored = false")
+        .execute(&db)
+        .await?;
+    let count = "SELECT count(*) FROM interface_metrics";
+    let before: i64 = sqlx::query_scalar(count).fetch_one(&db).await?;
+    f.poll().await?;
+    let after: i64 = sqlx::query_scalar(count).fetch_one(&db).await?;
+    assert_eq!(before, after);
+    assert!(
+        f.alerts()
+            .await?
+            .iter()
+            .all(|(_, status)| status == "resolved")
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn result_is_discarded_when_device_changed_meanwhile(db: PgPool) -> AnyResult<()> {
+    let agent = agent(&Mib::switch(), 0)?;
+    let mut f = Fixture::new(&db, agent.port).await?;
+    let target: Target = sqlx::query_as(
+        "SELECT d.id, d.name, d.poll_interval_sec, d.hostname_or_ip, d.snmp_port,
+                c.updated_at AS credentials_updated_at
+         FROM devices d JOIN device_snmp_credentials c ON c.device_id = d.id",
+    )
+    .fetch_one(&db)
+    .await?;
+    sqlx::query("UPDATE devices SET enabled = false")
+        .execute(&db)
+        .await?;
+    f.poller
+        .poll(&target, &mut f.state, &Rules::default())
+        .await;
+    assert_eq!(f.status().await?, "unknown");
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM device_metrics")
+        .fetch_one(&db)
+        .await?;
+    assert_eq!(rows, 0);
+    Ok(())
+}
+
+/// Dua slot dan sepuluh perangkat bisu: perangkat sehat tetap terpoll, lalu worker berhenti rapi.
+#[sqlx::test(migrations = "../../migrations")]
+async fn silent_devices_do_not_block_others(db: PgPool) -> AnyResult<()> {
+    let poller = poller(&db)?;
+    let mut silent = Vec::new();
+    for n in 0..10 {
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        device(&poller, &format!("bisu {n}"), socket.local_addr()?.port()).await?;
+        silent.push(socket);
+    }
+    let agent = agent(&Mib::switch(), 0)?;
+    let good = device(&poller, "sehat", agent.port).await?;
+    // Perangkat mati yang alert-nya masih terbuka harus dibereskan.
+    sqlx::query(
+        "WITH d AS (INSERT INTO devices (name, hostname_or_ip, snmp_version, enabled, status)
+                    VALUES ('mati', '192.0.2.1', 'v2c', false, 'down') RETURNING id)
+         INSERT INTO alerts (device_id, rule_type, severity, message, dedup_key)
+         SELECT id, 'device_down', 'critical', 'x', 'x' FROM d",
+    )
+    .execute(&db)
+    .await?;
+    let (stop, stopped) = oneshot::channel::<()>();
+    let worker = tokio::spawn(scheduler::run(poller, 2, None, async {
+        let _ = stopped.await;
+    }));
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let _ = stop.send(());
+    tokio::time::timeout(Duration::from_secs(10), worker).await??;
+
+    let polled: i64 = sqlx::query_scalar("SELECT count(DISTINCT device_id) FROM device_metrics")
+        .fetch_one(&db)
+        .await?;
+    assert_eq!(polled, 11);
+    let status: String = sqlx::query_scalar("SELECT status FROM devices WHERE id = $1")
+        .bind(good)
+        .fetch_one(&db)
+        .await?;
+    assert_eq!(status, "up");
+    let open: i64 = sqlx::query_scalar("SELECT count(*) FROM alerts WHERE status <> 'resolved'")
+        .fetch_one(&db)
+        .await?;
+    assert_eq!(open, 0);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn retention_removes_only_old_metrics(db: PgPool) -> AnyResult<()> {
+    let id = device(&poller(&db)?, "sw", 161).await?;
+    sqlx::query(
+        "INSERT INTO device_metrics (device_id, collected_at, is_reachable)
+         SELECT $1, now() - make_interval(mins => n * 5), true FROM generate_series(1, 15000) n",
+    )
+    .bind(id)
+    .execute(&db)
+    .await?;
+    // 30 hari = 8640 sampel; satu di antaranya tepat di batas.
+    let deleted = retention::prune(&db, 30).await?;
+    assert_eq!(deleted, 15_000 - 8_639);
+    assert_eq!(retention::prune(&db, 30).await?, 0);
+    Ok(())
+}

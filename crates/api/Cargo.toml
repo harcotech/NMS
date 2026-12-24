@@ -1,0 +1,36 @@
+[package]
+name = "nms-api"
+description = "REST API NMS"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+argon2 = "0.6"
+axum = { version = "0.8", features = ["ws"] }
+axum-extra = { version = "0.12", features = ["cookie"] }
+base64 = { workspace = true }
+getrandom = "0.4"
+rpassword = "7"
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+nms-shared = { workspace = true }
+secrecy = { workspace = true }
+serde = { workspace = true }
+serde_json = "1"
+sha2 = "0.11"
+sqlx = { workspace = true }
+time = { workspace = true }
+tokio = { workspace = true }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+tracing = { workspace = true }
+uuid = { workspace = true }
+validator = { version = "0.21", features = ["derive"] }
+
+[dev-dependencies]
+futures-util = "0.3"
+http-body-util = "0.1"
+tokio-tungstenite = "0.28"
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true

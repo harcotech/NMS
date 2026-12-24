@@ -1,0 +1,134 @@
+// Uji menyeluruh lewat Nginx. Dijalankan oleh run.sh.
+import assert from 'node:assert/strict'
+import http from 'node:http'
+
+const { BASE, HTTP_PORT, ADMIN_PASSWORD } = process.env
+const api = `${BASE}/api/v1`
+let token = ''
+
+async function call(method, path, body) {
+  const response = await fetch(api + path, {
+    method,
+    headers: {
+      ...(token && { authorization: `Bearer ${token}` }),
+      ...(body && { 'content-type': 'application/json' }),
+    },
+    body: body && JSON.stringify(body),
+  })
+  const text = await response.text()
+  return { status: response.status, headers: response.headers, body: text && JSON.parse(text) }
+}
+
+async function until(what, seconds, probe) {
+  const end = Date.now() + seconds * 1000
+  while (Date.now() < end) {
+    const value = await probe()
+    if (value) return value
+    await new Promise((done) => setTimeout(done, 500))
+  }
+  throw new Error(`batas waktu: ${what}`)
+}
+
+async function step(name, run) {
+  const start = Date.now()
+  await run()
+  console.log(`LOLOS ${name} (${Date.now() - start} ms)`)
+}
+
+await step('http dialihkan ke https', async () => {
+  const response = await new Promise((done, fail) =>
+    http.get(`http://localhost:${HTTP_PORT}/devices`, done).on('error', fail),
+  )
+  assert.equal(response.statusCode, 301)
+  assert.equal(response.headers.location, 'https://localhost/devices')
+})
+
+await step('halaman, header keamanan, dan gzip', async () => {
+  const page = await fetch(`${BASE}/devices`)
+  const html = await page.text()
+  assert.equal(page.status, 200)
+  assert.match(html, /<title>NMS<\/title>/)
+  const asset = await fetch(BASE + html.match(/src="(\/assets\/[^"]+\.js)"/)[1])
+  assert.equal(asset.headers.get('content-encoding'), 'gzip')
+  for (const response of [page, asset, await fetch(`${api}/health`)]) {
+    assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'none'/)
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff')
+    assert.ok(response.headers.get('strict-transport-security'))
+  }
+  assert.equal((await fetch(`${BASE}/assets/tidak-ada.js`)).status, 404)
+})
+
+await step('health dan penolakan tanpa login', async () => {
+  assert.equal((await call('GET', '/health')).status, 200)
+  assert.equal((await call('GET', '/devices')).status, 401)
+  const origin = { headers: { origin: 'https://jahat.example' } }
+  const foreign = await fetch(`${api}/health`, origin)
+  assert.equal(foreign.headers.get('access-control-allow-origin'), null)
+})
+
+await step('login', async () => {
+  const reply = await call('POST', '/auth/login', { username: 'smoke', password: ADMIN_PASSWORD })
+  assert.equal(reply.status, 200)
+  assert.match(reply.headers.get('set-cookie'), /HttpOnly; .*Secure/)
+  token = reply.body.access_token
+})
+
+const events = []
+await step('WebSocket lewat Nginx', async () => {
+  const { ticket } = (await call('POST', '/auth/ws-ticket')).body
+  const socket = new WebSocket(`${api.replace('http', 'ws')}/ws`, ['nms', `ticket.${ticket}`])
+  socket.onmessage = (message) => events.push(JSON.parse(message.data))
+  await new Promise((done, fail) => {
+    socket.onopen = done
+    socket.onerror = () => fail(new Error('WebSocket gagal dibuka'))
+  })
+})
+
+await step('polling simulator lewat SNMPv3 dan event langsung', async () => {
+  const reply = await call('POST', '/devices', {
+    name: 'Simulator',
+    hostname_or_ip: 'snmpd',
+    poll_interval_sec: 10,
+    snmp: {
+      version: 'v3',
+      username: 'sha256-aes128',
+      auth: { protocol: 'sha256', password: 'spike-auth-pass' },
+      privacy: { protocol: 'aes128', password: 'spike-priv-pass' },
+    },
+  })
+  assert.equal(reply.status, 201, JSON.stringify(reply.body))
+  const { id } = reply.body
+  assert.ok((await call('POST', `/devices/${id}/test-snmp`)).body.success)
+  const device = await until('perangkat up', 30, async () => {
+    const { body } = await call('GET', `/devices/${id}`)
+    return body.status === 'up' && body
+  })
+  assert.equal(device.sys_name, 'SW-NETSNMP')
+  await until('event WebSocket', 10, () =>
+    events.some((e) => e.type === 'device_status' && e.device_id === id && e.status === 'up'),
+  )
+  const traffic = await until('laju trafik', 40, async () => {
+    const { items } = (await call('GET', `/devices/${id}/interfaces`)).body
+    return items.find((i) => i.latest.rx_bps > 0)
+  })
+  const { points } = (await call('GET', `/interfaces/${traffic.id}/metrics?bucket=1m`)).body
+  assert.ok(points.some((p) => p.rx_bps > 0))
+})
+
+await step('percobaan login dibatasi walau alamat dipalsukan', async () => {
+  const statuses = []
+  for (let i = 0; i < 11; i++) {
+    const reply = await fetch(`${api}/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-real-ip': `198.51.100.${i}` },
+      body: JSON.stringify({ username: 'smoke', password: 'salah' }),
+    })
+    statuses.push(reply.status)
+  }
+  assert.equal(statuses[0], 401)
+  assert.equal(statuses.at(-1), 429)
+})
+
+// Biarkan WebSocket terbuka: run.sh menguji penghentian saat masih ada koneksi.
+console.log('SIAP')
+await new Promise(() => setInterval(() => {}, 1000))
