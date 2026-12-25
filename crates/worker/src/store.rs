@@ -46,7 +46,8 @@ async fn lock(
     .await
 }
 
-/// `reading` kosong berarti perangkat tidak menjawab.
+/// `reading` kosong berarti perangkat tidak menjawab. Sampel dicatat pada `started`, awal polling, supaya jarak
+/// antar-sampel mengikuti jadwal dan bukan lama perangkat menjawab.
 pub async fn save(
     db: &PgPool,
     target: &Target,
@@ -54,6 +55,7 @@ pub async fn save(
     reading: Option<Reading>,
     rules: &Rules,
     zone: &AppTimezone,
+    started: OffsetDateTime,
 ) -> Result<(), AppError> {
     let now = OffsetDateTime::now_utc();
     let mut tx = db.begin().await?;
@@ -98,7 +100,7 @@ pub async fn save(
          VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(target.id)
-    .bind(now)
+    .bind(started)
     .bind(reading.is_some())
     .bind(reading.as_ref().map(|r| r.rtt.as_secs_f32() * 1000.0))
     .bind(uptime)
@@ -127,11 +129,11 @@ pub async fn save(
             &mut samples,
             at,
             status_at,
-            now,
+            started,
         )
         .await?;
         if let Some(optics) = optics {
-            alerts_changed |= save_optics(&mut tx, target, zone, &optics, now).await?;
+            alerts_changed |= save_optics(&mut tx, target, zone, &optics, started).await?;
         }
         previous = Some(Previous {
             at,
@@ -227,7 +229,7 @@ async fn interfaces(
     samples: &mut [InterfaceSample],
     at: Instant,
     status_at: OffsetDateTime,
-    now: OffsetDateTime,
+    started: OffsetDateTime,
 ) -> Result<bool, AppError> {
     type Known = (i32, Option<i16>, Option<i16>, Option<OffsetDateTime>);
     let known: Vec<Known> = sqlx::query_as(
@@ -250,7 +252,7 @@ async fn interfaces(
         }
     }
     let samples = &*samples;
-    let ids = upsert(tx, target.id, samples, &read_at, now).await?;
+    let ids = upsert(tx, target.id, samples, &read_at, started).await?;
     if !samples.is_empty() {
         // Port yang hilang dari perangkat, mis. modulnya dicabut, tidak boleh tetap tampak up.
         sqlx::query(
@@ -284,6 +286,18 @@ async fn interfaces(
             })
             .unwrap_or_default();
         metrics.push(id, sample, rates);
+        // Tidak dinilai berarti alert-nya, bila ada, diselesaikan di bawah.
+        let replaced = || {
+            samples.iter().any(|other| {
+                other.index != sample.index
+                    && other.oper_status != Some(NOT_PRESENT)
+                    && port_name(other).is_some()
+                    && port_name(other) == port_name(sample)
+            })
+        };
+        if sample.oper_status == Some(NOT_PRESENT) && (is_dynamic(sample) || replaced()) {
+            continue;
+        }
         let before = known.get(&sample.index).and_then(|k| k.2);
         for (verdict, alert) in evaluate(target, rules, id, sample, before, rates) {
             match verdict {
@@ -296,7 +310,7 @@ async fn interfaces(
             }
         }
     }
-    metrics.insert(tx, now).await?;
+    metrics.insert(tx, started).await?;
     // Termasuk interface yang hilang dari perangkat atau tidak lagi dipantau.
     let resolved = sqlx::query(
         "UPDATE alerts SET status = 'resolved', resolved_at = now()
@@ -311,8 +325,18 @@ async fn interfaces(
     Ok(raise(tx, target.id, raised).await? || resolved > 0)
 }
 
+fn port_name(sample: &InterfaceSample) -> Option<&String> {
+    sample.name.as_ref().or(sample.descr.as_ref())
+}
+
+/// PPP dan VPN yang dibuat MikroTik saat klien tersambung, mis. `<ovpn-kantor>`. Interface ini dihapus saat klien
+/// putus dan dibuat lagi dengan ifIndex lain, jadi hilangnya bukan port yang down.
+fn is_dynamic(sample: &InterfaceSample) -> bool {
+    port_name(sample).is_some_and(|name| name.starts_with('<') && name.ends_with('>'))
+}
+
 fn place(target: &Target, sample: &InterfaceSample) -> String {
-    match sample.name.as_ref().or(sample.descr.as_ref()) {
+    match port_name(sample) {
         Some(name) => format!("{} {name}", target.name),
         None => format!("{} #{}", target.name, sample.index),
     }
@@ -483,10 +507,13 @@ pub async fn save_port(
             oper_status: oper,
             ..InterfaceSample::default()
         };
+        let gone = oper == Some(NOT_PRESENT)
+            && (is_dynamic(&sample) || is_replaced(&mut tx, port).await?);
         // Harus di sini: polling berikutnya tidak lagi melihat perubahannya.
         let judged = evaluate(target, rules, port, &sample, before, Rates::default())
             .into_iter()
-            .find(|(_, alert)| monitored && alert.rule == rules::INTERFACE_DOWN);
+            .find(|(_, alert)| monitored && alert.rule == rules::INTERFACE_DOWN)
+            .map(|(verdict, alert)| (if gone { Verdict::Clear } else { verdict }, alert));
         match judged {
             Some((Verdict::Raise, alert)) => {
                 alerts_changed |= raise(&mut tx, device_id, vec![alert]).await?;
@@ -505,6 +532,20 @@ pub async fn save_port(
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// Ada interface lain bernama sama di perangkat ini yang masih ada.
+async fn is_replaced(tx: &mut PgConnection, port: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM interfaces old JOIN interfaces n ON n.device_id = old.device_id
+             AND n.id <> old.id AND n.oper_status IS DISTINCT FROM $2
+             AND coalesce(n.if_name, n.if_descr) = coalesce(old.if_name, old.if_descr)
+         WHERE old.id = $1)",
+    )
+    .bind(port)
+    .bind(NOT_PRESENT)
+    .fetch_one(tx)
+    .await
 }
 
 async fn resolve(tx: &mut PgConnection, key: &str) -> Result<bool, sqlx::Error> {

@@ -349,6 +349,42 @@ async fn syslog_over_udp_and_tcp(db: PgPool) -> TestResult {
     running.stop().await
 }
 
+/// Setelah VPN MikroTik tersambung ulang, nama yang sama ada di beberapa ifIndex.
+#[sqlx::test(migrations = "../../migrations")]
+async fn link_events_by_name_pick_the_live_interface(db: PgPool) -> TestResult {
+    let (sw, _) = device(&db, 1, &v2c("x")).await?;
+    // 31 dan 32 sama-sama ada; 32 terakhir terlihat. 30 dan 40 sudah hilang.
+    sqlx::query(
+        "INSERT INTO interfaces (device_id, if_index, if_name, oper_status, last_seen_at)
+         SELECT $1, i, '<ovpn-SERVER300>', oper, now() - age * interval '1 minute'
+         FROM (VALUES (30, 6, 9), (31, 1, 5), (32, 1, 1), (40, 6, 0)) t (i, oper, age)",
+    )
+    .bind(sw)
+    .execute(&db)
+    .await?;
+    let running = start(&db).await?;
+    let mut events = listen(&db).await?;
+    let socket = UdpSocket::bind("127.0.0.1:0").await?;
+    let line = b"<30>interface,info <ovpn-SERVER300> link up";
+    let picked = async |events: &mut PgListener| -> TestResult<i32> {
+        socket.send_to(line, running.at.syslog_udp).await?;
+        let port = link_event(events).await?.1;
+        Ok(
+            sqlx::query_scalar("SELECT if_index FROM interfaces WHERE id = $1")
+                .bind(port)
+                .fetch_one(&db)
+                .await?,
+        )
+    };
+    assert_eq!(picked(&mut events).await?, 32);
+    // Semuanya hilang: yang terakhir terlihat.
+    sqlx::query("UPDATE interfaces SET oper_status = 6 WHERE if_index <> 2")
+        .execute(&db)
+        .await?;
+    assert_eq!(picked(&mut events).await?, 40);
+    running.stop().await
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_log_storm_stays_contained(db: PgPool) -> TestResult {
     let (noisy, _) = device(&db, 1, &v2c("x")).await?;

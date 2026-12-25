@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use nms_shared::events::{Event, publish};
+use nms_shared::snmp::NOT_PRESENT;
 use nms_shared::{AppError, db};
 use sqlx::PgPool;
 use tokio::sync::mpsc;
@@ -147,15 +148,19 @@ async fn forward(pool: &PgPool, report: LinkReport) -> Result<bool, AppError> {
         Some(Port::Name(name)) => (None, Some(name)),
         None => (None, None),
     };
+    // PPP dan VPN di MikroTik mendapat ifIndex baru tiap tersambung, jadi satu nama bisa punya beberapa
+    // baris; yang berlaku adalah yang masih ada dan paling akhir terlihat.
     let interface_id: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM interfaces
          WHERE device_id = $1
            AND (if_index = $2 OR lower(if_name) = lower($3) OR lower(if_descr) = lower($3))
-         ORDER BY if_index LIMIT 1",
+         ORDER BY oper_status IS NOT DISTINCT FROM $4, last_seen_at DESC NULLS LAST, if_index DESC
+         LIMIT 1",
     )
     .bind(report.device_id)
     .bind(index)
     .bind(name)
+    .bind(NOT_PRESENT)
     .fetch_optional(pool)
     .await?;
     let event = Event::LinkEvent {

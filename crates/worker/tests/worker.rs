@@ -8,9 +8,10 @@ use async_snmp::Value;
 use common::{AnyResult, Mib, agent, device, poller};
 use nms_worker::poll::{DeviceState, Poller, Target};
 use nms_worker::rules::Rules;
-use nms_worker::{retention, scheduler};
+use nms_worker::{retention, scheduler, store};
 use sqlx::PgPool;
 use sqlx::postgres::PgListener;
+use time::OffsetDateTime;
 use tokio::net::UdpSocket;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -32,15 +33,14 @@ impl Fixture {
         })
     }
 
+    async fn target(&self) -> AnyResult<Target> {
+        Ok(Target::find(&self.poller.db, self.id)
+            .await?
+            .ok_or("perangkat tidak ada")?)
+    }
+
     async fn poll(&mut self) -> AnyResult<()> {
-        let target: Target = sqlx::query_as(
-            "SELECT d.id, d.name, d.poll_interval_sec, d.hostname_or_ip, d.snmp_port,
-                    c.updated_at AS credentials_updated_at
-             FROM devices d JOIN device_snmp_credentials c ON c.device_id = d.id WHERE d.id = $1",
-        )
-        .bind(self.id)
-        .fetch_one(&self.poller.db)
-        .await?;
+        let target = self.target().await?;
         let rules = Rules::load(&self.poller.db).await?;
         self.poller.poll(&target, &mut self.state, &rules).await;
         Ok(())
@@ -239,6 +239,112 @@ async fn interface_alerts(db: PgPool) -> AnyResult<()> {
             .iter()
             .all(|(_, status)| status == "resolved")
     );
+    Ok(())
+}
+
+/// VPN MikroTik tersambung ulang: nama sama, ifIndex baru.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_replaced_interface_leaves_no_alert(db: PgPool) -> AnyResult<()> {
+    let name = |mib: &Mib, index, text: &str| {
+        mib.set(
+            &[31, 1, 1, 1, 1, index],
+            Value::OctetString(text.to_owned().into()),
+        );
+    };
+    let tunnel = |mib: &Mib, index| {
+        name(mib, index, "<ovpn-SERVER300>");
+        mib.set(&[2, 2, 1, 2, index], Value::OctetString("ovpn".into()));
+        mib.set(&[2, 2, 1, 7, index], Value::Integer(1));
+        mib.set(&[2, 2, 1, 8, index], Value::Integer(1));
+    };
+    let mib = Mib::switch();
+    tunnel(&mib, 20);
+    let agent = agent(&mib, 0)?;
+    let mut f = Fixture::new(&db, agent.port).await?;
+    f.poll().await?;
+    let port = async |index: i32| -> AnyResult<Uuid> {
+        Ok(
+            sqlx::query_scalar("SELECT id FROM interfaces WHERE if_index = $1")
+                .bind(index)
+                .fetch_one(&db)
+                .await?,
+        )
+    };
+    let gone = async |f: &Fixture, id| -> AnyResult<()> {
+        let rules = Rules::load(&db).await?;
+        let reading = Some((None, Some(6)));
+        let now = OffsetDateTime::now_utc();
+        store::save_port(&db, &f.target().await?, &rules, id, reading, now).await?;
+        Ok(())
+    };
+
+    // Laporan link down sampai sebelum polling: bukan port yang down.
+    let old = port(20).await?;
+    gone(&f, old).await?;
+    assert!(f.alerts().await?.is_empty());
+
+    // Alert lama yang telanjur ada diselesaikan setelah ifIndex baru terbaca.
+    sqlx::query(
+        "INSERT INTO alerts (device_id, interface_id, rule_type, severity, message, dedup_key)
+         SELECT device_id, id, 'interface_down', 'warning', 'x', 'iface:' || id || ':link_down'
+         FROM interfaces WHERE id = $1",
+    )
+    .bind(old)
+    .execute(&db)
+    .await?;
+    mib.remove_port(20);
+    tunnel(&mib, 21);
+    f.poll().await?;
+    assert_eq!(f.alerts().await?, [pair("interface_down", "resolved")]);
+    // Baris lama dan riwayatnya tetap ada.
+    let rows: Vec<(i32, Option<i16>)> = sqlx::query_as(
+        "SELECT if_index, oper_status FROM interfaces WHERE if_name LIKE '<ovpn%' ORDER BY 1",
+    )
+    .fetch_all(&db)
+    .await?;
+    assert_eq!(rows, [(20, Some(6)), (21, Some(1))]);
+
+    // Perangkat yang tetap mencantumkan baris lamanya sebagai notPresent.
+    tunnel(&mib, 20);
+    f.poll().await?;
+    mib.set(&[2, 2, 1, 8, 20], Value::Integer(6));
+    f.poll().await?;
+    assert_eq!(f.alerts().await?.len(), 1);
+
+    // Port fisik yang hilang tetap dikabarkan, kecuali sudah digantikan port bernama sama.
+    let fixed = port(1).await?;
+    gone(&f, fixed).await?;
+    assert_eq!(
+        f.alerts().await?.last(),
+        Some(&pair("interface_down", "open"))
+    );
+    name(&mib, 2, "Gi0/1");
+    mib.remove_port(1);
+    f.poll().await?;
+    gone(&f, fixed).await?;
+    assert!(f.alerts().await?.iter().all(|a| a.1 == "resolved"));
+    Ok(())
+}
+
+/// Perangkat bisu dengan batas SNMP longgar: polling berhenti sebelum jadwal berikutnya, dan sampelnya dicatat
+/// pada awal polling.
+#[sqlx::test(migrations = "../../migrations")]
+async fn slow_polls_stay_within_their_interval(db: PgPool) -> AnyResult<()> {
+    let silent = UdpSocket::bind("127.0.0.1:0").await?;
+    let mut f = Fixture::new(&db, silent.local_addr()?.port()).await?;
+    f.poller.policy.timeout = Duration::from_secs(30);
+    sqlx::query("UPDATE devices SET poll_interval_sec = 10")
+        .execute(&db)
+        .await?;
+    let start = OffsetDateTime::now_utc();
+    f.poll().await?;
+    let took = (OffsetDateTime::now_utc() - start).as_seconds_f64();
+    assert!((7.5..9.5).contains(&took), "{took}");
+    let at: OffsetDateTime = sqlx::query_scalar("SELECT collected_at FROM device_metrics")
+        .fetch_one(&db)
+        .await?;
+    let offset = (at - start).as_seconds_f64();
+    assert!(offset.abs() < 1.0, "{offset}");
     Ok(())
 }
 

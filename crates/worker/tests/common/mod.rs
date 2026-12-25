@@ -60,6 +60,18 @@ impl Mib {
         self.put(&[&[2, 1], suffix].concat(), value);
     }
 
+    /// Hapus semua kolom IF-MIB untuk satu ifIndex, seperti interface yang dibuang perangkat.
+    pub fn remove_port(&self, index: u32) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|oid, _| {
+                let table = oid.starts_with(&[1, 3, 6, 1, 2, 1, 2, 2])
+                    || oid.starts_with(&[1, 3, 6, 1, 2, 1, 31]);
+                !(table && oid.last() == Some(&index))
+            });
+    }
+
     /// OID di bawah 1.3.6.1.
     pub fn put(&self, suffix: &[u32], value: Value) {
         let key = [&[1, 3, 6, 1], suffix].concat();

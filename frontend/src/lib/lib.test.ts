@@ -143,7 +143,34 @@ it('garis grafik terputus saat sampel hilang', () => {
   expect(chartPoints({ ...series, points }, 60, bpsOf).map((p) => p.rx)).toEqual([1, 2, null, 3])
   const gapped = chartPoints({ ...series, points }, 60, bpsOf)
   expect(gapped.map((_, i) => isolated(gapped, i, 'rx'))).toEqual([false, false, false, true])
-  expect(chartPoints({ ...series, points }, 300, bpsOf).map((p) => p.rx)).toEqual([1, 2, 3])
+  expect(chartPoints({ ...series, points }, 300, bpsOf).map((p) => p.rx)).toEqual([1, 2, null, 3])
+  const five = [point(0, 1), point(5, 2), point(15, 3)]
+  expect(chartPoints({ ...series, points: five }, 300, bpsOf).map((p) => p.rx)).toEqual([1, 2, null, 3])
+  // Bucket lima menit yang kosong berarti lima polling hilang.
+  const wide = { ...series, bucket: '5m' as const, points: five }
+  expect(chartPoints(wide, 60, bpsOf).map((p) => p.rx)).toEqual([1, 2, null, 3])
+})
+
+describe('polling 60 detik dalam bucket satu menit', () => {
+  /** Seperti API: sampel (detik) dikelompokkan ke awal menitnya. */
+  const gaps = (seconds: number[]) => {
+    const minutes = [...new Set(seconds.map((s) => Math.floor(s / 60)))]
+    const points = minutes.map((m) => ({ at: new Date(m * 60_000).toISOString() }))
+    const series = { from: '', to: '', bucket: '1m' as const, points }
+    return chartPoints(series, 60, () => ({ rx: 1, tx: 1 })).filter((p) => p.rx === null).length
+  }
+  const jitter = [0, 5, -5, 3, -4, 5, 0, -5, 5, -1]
+  const samples = (phase: number) => Array.from({ length: 200 }, (_, i) => 600 + i * 60 + phase + (jitter[i % 10] ?? 0))
+
+  it('jitter 5 detik tidak pernah memutus garis', () => {
+    for (let phase = 0; phase < 60; phase++) expect(gaps(samples(phase))).toBe(0)
+  })
+
+  it('sampel yang hilang memutus garis', () => {
+    for (let phase = 0; phase < 60; phase++) {
+      expect(gaps(samples(phase).filter((_, i) => i < 50 || i > 52))).toBe(1)
+    }
+  })
 })
 
 it('format angka', () => {

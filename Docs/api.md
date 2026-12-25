@@ -38,7 +38,7 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `PATCH, DELETE /links/{id}` | admin | mengganti port mengembalikan status ke `unknown`. `down_since` adalah awal gangguan dan baru kosong saat kedua sisi pulih |
 | `POST, DELETE /links/{id}/maintenance` | operator | sama seperti maintenance perangkat |
 | `GET /links/{id}/events` | semua | riwayat status jalur, terbaru dulu; `limit`, `cursor` |
-| `GET /devices/{id}/interfaces` | semua | `limit`, `offset`; memuat sampel terakhir, `is_sfp`, dan redaman di `optics` |
+| `GET /devices/{id}/interfaces` | semua | `limit`, `offset`, `include_inactive`; baris `notPresent` yang sudah digantikan interface bernama sama tidak disertakan dan jumlahnya ada di `hidden`, kecuali port milik jalur; memuat sampel terakhir, `is_sfp`, dan redaman di `optics` |
 | `GET /devices/{id}/metrics` | semua | ketersediaan dan waktu respons |
 | `PATCH /interfaces/{id}` | operator | `{is_monitored}` |
 | `GET /interfaces/{id}/metrics` | semua | trafik, error, discard |

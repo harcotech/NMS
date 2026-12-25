@@ -22,11 +22,12 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { api, type Device, type Interface, type Page, type SnmpTestResult } from '@/lib/api'
+import { api, type Device, type InterfaceList, type SnmpTestResult } from '@/lib/api'
 import { usePermissions } from '@/lib/auth'
 import { ago, bps, dbm, number, stamp, uptime } from '@/lib/format'
 
 const LIMIT = 50
+const COUNTER = 'Total counter di perangkat, RX dan TX, sejak terakhir direset. Bukan kejadian baru.'
 
 export function DevicePage() {
   const { id = '' } = useParams()
@@ -171,12 +172,13 @@ function Interfaces({ device }: { device: Device }) {
   const client = useQueryClient()
   const [offset, setOffset] = useState(0)
   const [selected, setSelected] = useState<string>()
+  const [inactive, setInactive] = useState(false)
   const query = useQuery({
-    queryKey: ['device', device.id, 'interfaces', offset],
+    queryKey: ['device', device.id, 'interfaces', offset, inactive],
     placeholderData: keepPreviousData,
     queryFn: async () => {
-      const params = { limit: LIMIT, offset }
-      return (await api.get<Page<Interface>>(`/devices/${device.id}/interfaces`, { params })).data
+      const params = { limit: LIMIT, offset, include_inactive: inactive }
+      return (await api.get<InterfaceList>(`/devices/${device.id}/interfaces`, { params })).data
     },
   })
   const monitor = useMutation({
@@ -186,7 +188,7 @@ function Interfaces({ device }: { device: Device }) {
   })
   return (
     <QueryView query={query}>
-      {({ items, total }) => {
+      {({ items, total, hidden }) => {
         const current = items.find((i) => i.id === selected) ?? items.find((i) => i.oper_status === 1) ?? items[0]
         return (
           <>
@@ -203,10 +205,25 @@ function Interfaces({ device }: { device: Device }) {
               />
             )}
             <Card>
-              <CardHeader>
+              <CardHeader className="flex flex-wrap items-center justify-between gap-2">
                 <CardTitle>
                   <h2>Interface ({total})</h2>
                 </CardTitle>
+                {(hidden > 0 || inactive) && (
+                  <label
+                    className="flex items-center gap-2 text-sm text-muted-foreground"
+                    title="Interface yang sudah digantikan, misalnya VPN yang tersambung ulang"
+                  >
+                    <Switch
+                      checked={inactive}
+                      onCheckedChange={(on) => {
+                        setInactive(on)
+                        setOffset(0)
+                      }}
+                    />
+                    Tampilkan interface tidak aktif{!inactive && ` (${hidden})`}
+                  </label>
+                )}
               </CardHeader>
               <CardContent>
                 <InlineError error={monitor.error} />
@@ -224,8 +241,12 @@ function Interfaces({ device }: { device: Device }) {
                         <TableHead className="text-right">RX</TableHead>
                         <TableHead className="text-right">TX</TableHead>
                         <TableHead>Redaman RX</TableHead>
-                        <TableHead className="text-right">Error</TableHead>
-                        <TableHead className="text-right">Discard</TableHead>
+                        <TableHead className="text-right" title={COUNTER}>
+                          Error (total)
+                        </TableHead>
+                        <TableHead className="text-right" title={COUNTER}>
+                          Discard (total)
+                        </TableHead>
                         <TableHead>Pantau</TableHead>
                       </TableRow>
                     </TableHeader>

@@ -1,5 +1,6 @@
 //! Satu siklus polling untuk satu perangkat.
 
+use std::future::Future;
 use std::time::{Duration, Instant};
 
 use nms_shared::crypto::SecretCipher;
@@ -16,11 +17,13 @@ use crate::rate::Previous;
 use crate::rules::Rules;
 use crate::store;
 
-/// Batas keras agar satu perangkat tidak menahan slot polling selamanya.
+/// Batas keras agar satu perangkat tidak menahan slot polling selamanya. Untuk interval pendek, batasnya
+/// mengikuti interval; lihat `Target::share`.
 const SYSTEM_DEADLINE: Duration = Duration::from_secs(30);
 const INTERFACES_DEADLINE: Duration = Duration::from_secs(60);
 /// Redaman berubah pelan, dan tabel sensornya bisa besar.
 const OPTICS_EVERY: Duration = Duration::from_secs(300);
+const OPTICS_SLACK: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub struct Poller {
@@ -67,6 +70,15 @@ macro_rules! select_target {
 }
 
 impl Target {
+    pub fn interval(&self) -> Duration {
+        Duration::from_secs(u64::from(self.poll_interval_sec.unsigned_abs().max(1)))
+    }
+
+    /// Sekian persen dari interval polling.
+    fn share(&self, percent: u32) -> Duration {
+        self.interval() * percent / 100
+    }
+
     pub async fn all(db: &PgPool) -> Result<Vec<Self>, sqlx::Error> {
         sqlx::query_as(select_target!("")).fetch_all(db).await
     }
@@ -101,13 +113,14 @@ pub struct Reading {
 
 impl Poller {
     pub async fn poll(&self, target: &Target, state: &mut DeviceState, rules: &Rules) {
+        let (start, started) = (Instant::now(), OffsetDateTime::now_utc());
         if state.endpoint.as_ref() != Some(&target.endpoint) {
             *state = DeviceState {
                 endpoint: Some(target.endpoint.clone()),
                 ..DeviceState::default()
             };
         }
-        let reading = match self.read(target, state).await {
+        let reading = match self.read(target, state, start).await {
             Ok(reading) => reading,
             // Masalah di sisi kita, bukan di perangkat: jangan laporkan perangkat down.
             Err(error) => {
@@ -115,12 +128,12 @@ impl Poller {
                 return;
             }
         };
-        if let Err(error) = &reading {
-            tracing::warn!(device = %target.id, %error, "perangkat tidak terbaca");
+        if reading.is_err() {
             state.session = None;
         }
+        let reading = reading.ok();
         if let Err(error) =
-            store::save(&self.db, target, state, reading.ok(), rules, &self.zone).await
+            store::save(&self.db, target, state, reading, rules, &self.zone, started).await
         {
             tracing::error!(device = %target.id, %error, "hasil polling gagal disimpan");
         }
@@ -130,13 +143,17 @@ impl Poller {
         &self,
         target: &Target,
         state: &mut DeviceState,
+        start: Instant,
     ) -> Result<Result<Reading, SnmpError>, AppError> {
         let credentials = match state.session {
             Some(_) => None,
             None => Some(credentials::load(&self.db, &self.cipher, target.id).await?),
         };
         let port = target.endpoint.port()?;
-        let system = timeout(SYSTEM_DEADLINE, async {
+        // Selesai sebelum jadwal berikutnya, dengan sisa waktu untuk menyimpan hasilnya.
+        let left = |percent| target.share(percent).saturating_sub(start.elapsed());
+        let limit = SYSTEM_DEADLINE.min(left(80));
+        let system = bounded(target.id, "sistem", limit, async {
             let session = match (state.session.take(), credentials) {
                 (None, Some(credentials)) => {
                     let host = &target.endpoint.hostname_or_ip;
@@ -149,36 +166,28 @@ impl Poller {
             let system = session.system().await?;
             Ok((session, system, start.elapsed()))
         })
-        .await
-        .unwrap_or(Err(SnmpError::Timeout));
+        .await;
         let (session, system, rtt) = match system {
             Ok(done) => done,
             Err(error) => return Ok(Err(error)),
         };
         let at = Instant::now();
         let status_at = OffsetDateTime::now_utc();
-        let interfaces = timeout(INTERFACES_DEADLINE, session.interfaces())
+        let limit = INTERFACES_DEADLINE.min(left(80));
+        let interfaces = bounded(target.id, "tabel interface", limit, session.interfaces())
             .await
-            .unwrap_or(Err(SnmpError::Timeout))
-            .inspect_err(|error| {
-                tracing::warn!(device = %target.id, %error, "tabel interface gagal dibaca");
-            })
             .ok();
         let mut optics = None;
         if let Some(ports) = &interfaces
-            && state.optics_due.is_none_or(|due| due <= at)
+            // Tanpa kelonggaran, selisih sepersekian detik menundanya satu interval penuh.
+            && state
+                .optics_due
+                .is_none_or(|due| due <= at + OPTICS_SLACK.min(target.interval() / 2))
         {
             state.optics_due = Some(at + OPTICS_EVERY);
-            optics = timeout(
-                INTERFACES_DEADLINE,
-                session.optics(system.object_id.as_deref(), ports),
-            )
-            .await
-            .unwrap_or(Err(SnmpError::Timeout))
-            .inspect_err(|error| {
-                tracing::warn!(device = %target.id, %error, "data SFP gagal dibaca");
-            })
-            .ok();
+            let limit = INTERFACES_DEADLINE.min(left(95));
+            let work = session.optics(system.object_id.as_deref(), ports);
+            optics = bounded(target.id, "data SFP", limit, work).await.ok();
         }
         state.session = Some(session);
         Ok(Ok(Reading {
@@ -190,4 +199,21 @@ impl Poller {
             optics,
         }))
     }
+}
+
+/// Kegagalan dicatat beserta lama dan sebabnya: `deadline` berarti jatah waktu polling habis, mis. karena
+/// tabelnya besar atau jawabannya lambat; `snmp` berarti galat atau timeout dari permintaan SNMP itu sendiri.
+async fn bounded<T>(
+    device: Uuid,
+    step: &'static str,
+    limit: Duration,
+    work: impl Future<Output = Result<T, SnmpError>>,
+) -> Result<T, SnmpError> {
+    let start = Instant::now();
+    let done = timeout(limit, work).await;
+    let cause = if done.is_err() { "deadline" } else { "snmp" };
+    done.unwrap_or(Err(SnmpError::Timeout)).inspect_err(|error| {
+        let (elapsed_ms, limit_ms) = (start.elapsed().as_millis(), limit.as_millis());
+        tracing::warn!(%device, step, cause, elapsed_ms, limit_ms, %error, "pembacaan SNMP gagal");
+    })
 }

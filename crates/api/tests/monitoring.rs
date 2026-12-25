@@ -94,6 +94,63 @@ async fn summary_and_interfaces(db: PgPool) -> TestResult {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn replaced_interfaces_are_hidden_unless_linked(db: PgPool) -> TestResult {
+    let app = app(db)?;
+    let viewer = app.token("viewer", Role::Viewer).await?;
+    let (device, _) = seed(&app.db).await?;
+    // <a>: 10 dan 11 digantikan 12. <b>: semuanya hilang, tersisa yang terbaru. Port lepas tanpa pengganti tampil.
+    sqlx::query(
+        "INSERT INTO interfaces (device_id, if_index, if_name, if_descr, oper_status, last_seen_at)
+         SELECT $1, i, name, descr, oper, now() - age * interval '1 minute'
+         FROM (VALUES (10, '<a>', 'x', 6, 9), (11, NULL, '<A>', 6, 5), (12, '<a>', 'x', 1, 0),
+                      (20, '<b>', 'x', 6, 9), (21, '<b>', 'x', 6, 5), (30, 'sfp1', 'x', 6, 5),
+                      (40, NULL, NULL, 6, 5), (41, NULL, NULL, 1, 0))
+              t (i, name, descr, oper, age)",
+    )
+    .bind(device)
+    .execute(&app.db)
+    .await?;
+    let path = format!("/devices/{device}/interfaces");
+    let list = async |query: &str| -> common::AnyResult<(Vec<i64>, Value, Value)> {
+        let reply = app
+            .call("GET", &format!("{path}{query}"), &viewer, None)
+            .await?;
+        let items = reply.json["items"].as_array().ok_or("tanpa items")?;
+        Ok((
+            items
+                .iter()
+                .filter_map(|i| i["if_index"].as_i64())
+                .collect(),
+            reply.json["total"].clone(),
+            reply.json["hidden"].clone(),
+        ))
+    };
+    let shown = vec![1, 2, 12, 21, 30, 40, 41];
+    assert_eq!(list("").await?, (shown, json!(7), json!(3)));
+    assert_eq!(list("?limit=2&offset=2").await?.0, [12, 21]);
+    let all = list("?include_inactive=true").await?;
+    assert_eq!((all.0.len(), all.1, all.2), (10, json!(10), json!(0)));
+
+    // Dipakai jalur: selalu tampil.
+    sqlx::query(
+        "WITH far AS (
+             INSERT INTO devices (name, hostname_or_ip, snmp_version)
+             VALUES ('jauh', '10.0.0.2', 'v2c') RETURNING id
+         ), port AS (
+             INSERT INTO interfaces (device_id, if_index) SELECT id, 1 FROM far RETURNING id, device_id
+         )
+         INSERT INTO network_links (name, a_device_id, a_interface_id, b_device_id, b_interface_id)
+         SELECT 'jalur', i.device_id, i.id, port.device_id, port.id FROM interfaces i, port
+         WHERE i.device_id = $1 AND i.if_index = 10",
+    )
+    .bind(device)
+    .execute(&app.db)
+    .await?;
+    assert_eq!(list("").await?.0, [1, 2, 10, 12, 21, 30, 40, 41]);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn time_series(db: PgPool) -> TestResult {
     let app = app(db)?;
     let viewer = app.token("viewer", Role::Viewer).await?;

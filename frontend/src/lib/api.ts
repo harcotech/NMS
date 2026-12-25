@@ -354,6 +354,9 @@ export interface Summary {
   }[]
 }
 
+/** `hidden`: baris lama yang sudah digantikan interface bernama sama. */
+export type InterfaceList = Page<Interface> & { hidden: number }
+
 export interface VpnServer {
   public_key: string
   /** `null` sampai diisi admin. */

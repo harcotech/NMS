@@ -11,7 +11,7 @@ use validator::Validate;
 use crate::AppState;
 use crate::auth::{CurrentUser, Operator};
 use crate::error::{ApiError, ApiResult};
-use crate::extract::{ApiJson, ApiPath, ApiQuery, Page};
+use crate::extract::{ApiJson, ApiPath, ApiQuery, default_limit};
 use crate::optics::optical_status;
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -319,6 +319,39 @@ struct Latest {
 pub struct InterfaceList {
     items: Vec<Interface>,
     total: i64,
+    /// Baris lama yang tidak disertakan; lihat `superseded!`.
+    hidden: i64,
+}
+
+#[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct InterfaceQuery {
+    #[serde(default = "default_limit")]
+    #[validate(range(min = 1, max = 200, message = "harus 1 sampai 200"))]
+    limit: i64,
+    #[serde(default)]
+    #[validate(range(min = 0, message = "tidak boleh negatif"))]
+    offset: i64,
+    /// Sertakan juga baris lama yang sudah digantikan.
+    #[serde(default)]
+    include_inactive: bool,
+}
+
+/// Interface yang sudah tidak ada di perangkat (`notPresent`) dan digantikan baris lain bernama sama, seperti
+/// PPP dan VPN MikroTik yang mendapat ifIndex baru tiap tersambung. Port milik jalur tidak pernah termasuk.
+macro_rules! superseded {
+    () => {
+        "(i.oper_status IS NOT DISTINCT FROM 6
+          AND NOT EXISTS (SELECT FROM network_links l
+                          WHERE i.id IN (l.a_interface_id, l.b_interface_id))
+          AND EXISTS (SELECT FROM interfaces n
+                      WHERE n.device_id = i.device_id AND n.id <> i.id
+                        AND lower(coalesce(n.if_name, n.if_descr))
+                            = lower(coalesce(i.if_name, i.if_descr))
+                        AND (n.oper_status IS DISTINCT FROM 6
+                             OR (coalesce(n.last_seen_at, '-infinity'), n.if_index)
+                                > (coalesce(i.last_seen_at, '-infinity'), i.if_index))))"
+    };
 }
 
 macro_rules! select_interface {
@@ -359,22 +392,38 @@ pub async fn interfaces(
     _: CurrentUser,
     State(state): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
-    ApiQuery(page): ApiQuery<Page>,
+    ApiQuery(query): ApiQuery<InterfaceQuery>,
 ) -> ApiResult<Json<InterfaceList>> {
     require(&state.db, DEVICE_EXISTS, id).await?;
-    let items = sqlx::query_as(select_interface!(
-        "WHERE i.device_id = $1 ORDER BY i.if_index LIMIT $2 OFFSET $3"
+    let items = sqlx::query_as(concat!(
+        select_interface!("WHERE i.device_id = $1 AND ($4 OR NOT "),
+        superseded!(),
+        ") ORDER BY i.if_index LIMIT $2 OFFSET $3"
     ))
     .bind(id)
-    .bind(page.limit)
-    .bind(page.offset)
+    .bind(query.limit)
+    .bind(query.offset)
+    .bind(query.include_inactive)
     .fetch_all(&state.db)
     .await?;
-    let total = sqlx::query_scalar("SELECT count(*) FROM interfaces WHERE device_id = $1")
-        .bind(id)
-        .fetch_one(&state.db)
-        .await?;
-    Ok(Json(InterfaceList { items, total }))
+    let (all, superseded): (i64, i64) = sqlx::query_as(concat!(
+        "SELECT count(*), count(*) FILTER (WHERE ",
+        superseded!(),
+        ") FROM interfaces i WHERE i.device_id = $1"
+    ))
+    .bind(id)
+    .fetch_one(&state.db)
+    .await?;
+    let hidden = if query.include_inactive {
+        0
+    } else {
+        superseded
+    };
+    Ok(Json(InterfaceList {
+        items,
+        total: all - hidden,
+        hidden,
+    }))
 }
 
 #[derive(Deserialize, Validate)]

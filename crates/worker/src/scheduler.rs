@@ -18,6 +18,8 @@ use crate::rules::Rules;
 
 /// Seberapa cepat perubahan perangkat dan aturan dari API mulai berlaku.
 const RELOAD: Duration = Duration::from_secs(5);
+/// Mulai lebih lambat dari ini dicatat, supaya bisa dibedakan dari gangguan jaringan.
+const LATE: Duration = Duration::from_secs(5);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(8);
 
 struct Slot {
@@ -125,8 +127,14 @@ fn start_due(
         let Some(mut state) = slot.state.take() else {
             continue;
         };
-        let period = period(&slot.target);
-        slot.due = (slot.due + period).max(now + period / 2);
+        let late = now - slot.due;
+        if late > LATE {
+            tracing::warn!(
+                device = %slot.target.id, late_ms = late.as_millis(), running = running.len(),
+                "polling terlambat dimulai: slot polling penuh, atau polling sebelumnya terlalu lama"
+            );
+        }
+        slot.due = next_due(slot.due, now, slot.target.interval());
         let (poller, target, rules) = (poller.clone(), slot.target.clone(), Arc::clone(rules));
         let task = running.spawn(async move {
             poller.poll(&target, &mut state, &rules).await;
@@ -136,8 +144,14 @@ fn start_due(
     }
 }
 
-fn period(target: &Target) -> Duration {
-    Duration::from_secs(u64::from(target.poll_interval_sec.unsigned_abs().max(1)))
+/// Jadwal berikutnya tetap pada kelipatan interval dari jadwal pertama, seberapa pun terlambatnya polling ini.
+/// Yang jaraknya kurang dari seperempat interval dilewati, supaya laju tidak dihitung dari jeda yang terlalu pendek.
+fn next_due(due: Instant, now: Instant, period: Duration) -> Instant {
+    let mut next = due + period;
+    while next < now + period / 4 {
+        next += period;
+    }
+    next
 }
 
 fn merge(slots: &mut HashMap<Uuid, Slot>, targets: Vec<Target>) {
@@ -149,7 +163,9 @@ fn merge(slots: &mut HashMap<Uuid, Slot>, targets: Vec<Target>) {
                 if slot.target.endpoint != target.endpoint {
                     slot.due = Instant::now();
                 }
-                slot.due = slot.due.min(Instant::now() + period(&target));
+                if slot.target.poll_interval_sec != target.poll_interval_sec {
+                    slot.due = slot.due.min(Instant::now() + target.interval());
+                }
                 slot.target = target;
                 slot
             }
@@ -193,4 +209,46 @@ async fn release_disabled(db: &PgPool) -> Result<(), AppError> {
     }
     tx.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, Instant, next_due};
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    /// Jarak antar-awal polling bila polling ke-n dimulai `late[n]` detik setelah jadwalnya.
+    fn gaps(late: &[u64]) -> Vec<u64> {
+        let mut due = Instant::now();
+        let mut starts = Vec::new();
+        for late in late {
+            let now = due + Duration::from_secs(*late);
+            starts.push(now);
+            due = next_due(due, now, MINUTE);
+        }
+        starts.windows(2).map(|w| (w[1] - w[0]).as_secs()).collect()
+    }
+
+    #[test]
+    fn small_delays_do_not_accumulate() {
+        let start = Instant::now();
+        let mut due = start;
+        for turn in 0..1440 {
+            due = next_due(due, due + Duration::from_millis(turn % 5000), MINUTE);
+        }
+        assert_eq!(due - start, MINUTE * 1440);
+    }
+
+    #[test]
+    fn one_delay_neither_shifts_nor_skips_a_minute() {
+        assert_eq!(gaps(&[0, 5, 0, 0]), [65, 55, 60]);
+        assert_eq!(gaps(&[0, 40, 0, 0]), [100, 20, 60]);
+        // Terlambat 50 detik: 10 detik lagi terlalu dekat, jadi lanjut 70 detik kemudian.
+        assert_eq!(gaps(&[0, 50, 0, 0]), [110, 70, 60]);
+    }
+
+    #[test]
+    fn a_long_stall_does_not_cause_a_burst() {
+        assert_eq!(gaps(&[0, 600, 0, 0]), [660, 60, 60]);
+    }
 }
