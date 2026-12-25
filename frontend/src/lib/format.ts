@@ -24,6 +24,12 @@ export function bps(value: number | null | undefined): string {
   return `${number(scaled, digits)} ${units[unit]}`
 }
 
+export function bytes(value: number): string {
+  const units = ['B', 'kB', 'MB', 'GB', 'TB']
+  const unit = value < 1 ? 0 : Math.min(units.length - 1, Math.floor(Math.log(value) / Math.log(1024)))
+  return `${number(value / 1024 ** unit, unit === 0 ? 0 : 1)} ${units[unit]}`
+}
+
 export function number(value: number, digits = 0): string {
   return value.toLocaleString('id-ID', { maximumFractionDigits: digits })
 }

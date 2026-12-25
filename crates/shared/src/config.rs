@@ -73,8 +73,10 @@ pub struct CollectorConfig {
     pub trap_bind: SocketAddr,
     pub syslog_udp_bind: SocketAddr,
     pub syslog_tcp_bind: SocketAddr,
-    /// Pengirim di luar jaringan ini diabaikan. Tidak pernah kosong.
+    /// Pengirim di luar jaringan ini diabaikan. Hanya boleh kosong bila `allow_vpn`.
     pub allowed: Vec<IpNet>,
+    /// Terima juga semua jaringan site VPN yang aktif, mengikuti perubahannya.
+    pub allow_vpn: bool,
     /// Batas log per perangkat per detik.
     pub max_logs_per_device: u32,
     pub retention_days: u16,
@@ -89,7 +91,9 @@ impl CollectorConfig {
 
     fn read(get: Lookup) -> Result<Self, AppError> {
         let any = |port| SocketAddr::from(([0, 0, 0, 0], port));
-        let allowed = required(get, "COLLECTOR_ALLOWED_CIDRS")?
+        let allow_vpn = or_default(get, "COLLECTOR_ALLOW_VPN", false)?;
+        let allowed = get("COLLECTOR_ALLOWED_CIDRS")
+            .unwrap_or_default()
             .split(',')
             .map(str::trim)
             .filter(|c| !c.is_empty())
@@ -100,7 +104,7 @@ impl CollectorConfig {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if allowed.is_empty() {
+        if allowed.is_empty() && !allow_vpn {
             return Err(AppError::Config {
                 name: "COLLECTOR_ALLOWED_CIDRS",
                 reason: "wajib diisi".into(),
@@ -112,9 +116,31 @@ impl CollectorConfig {
             syslog_udp_bind: or_default(get, "COLLECTOR_SYSLOG_UDP_BIND", any(5514))?,
             syslog_tcp_bind: or_default(get, "COLLECTOR_SYSLOG_TCP_BIND", any(5514))?,
             allowed,
+            allow_vpn,
             max_logs_per_device: at_least_one(get, "COLLECTOR_MAX_LOGS_PER_DEVICE", 200)?,
             retention_days: at_least_one(get, "SYSLOG_RETENTION_DAYS", 14)?,
             heartbeat: get("COLLECTOR_HEARTBEAT_FILE")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+        })
+    }
+}
+
+/// Pengelola antarmuka WireGuard.
+pub struct VpnConfig {
+    pub common: CommonConfig,
+    pub listen_port: u16,
+    /// Disentuh setiap kali konfigurasi berhasil dipasang, untuk healthcheck container.
+    pub heartbeat: Option<PathBuf>,
+}
+
+impl VpnConfig {
+    pub fn load() -> Result<Self, AppError> {
+        let get: Lookup = &from_env;
+        Ok(Self {
+            common: CommonConfig::read(get)?,
+            listen_port: at_least_one(get, "VPN_PORT", 51820)?,
+            heartbeat: get("VPN_HEARTBEAT_FILE")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
         })
@@ -480,6 +506,14 @@ mod tests {
             assert!(read(cidrs, "").is_err(), "{cidrs}");
         }
         assert!(read("10.0.0.0/8", "0").is_err());
+        // Dengan VPN, daftarnya datang dari database.
+        let vpn = CollectorConfig::read(&|name| match name {
+            "DATABASE_URL" => Some(URL.into()),
+            "SNMP_CRYPTO_KEY" => Some(KEY.into()),
+            "COLLECTOR_ALLOW_VPN" => Some("true".into()),
+            _ => None,
+        })?;
+        assert!(vpn.allow_vpn && vpn.allowed.is_empty());
         Ok(())
     }
 

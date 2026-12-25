@@ -1509,6 +1509,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "http-body-util",
+ "ipnet",
  "jsonwebtoken",
  "nms-shared",
  "rpassword",
@@ -1549,6 +1550,7 @@ dependencies = [
  "aes-gcm",
  "async-snmp",
  "base64 0.22.1",
+ "curve25519-dalek",
  "dotenvy",
  "ipnet",
  "jiff",
@@ -1564,6 +1566,20 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "nms-vpn-gateway"
+version = "0.1.0"
+dependencies = [
+ "ipnet",
+ "nms-shared",
+ "secrecy",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

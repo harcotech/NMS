@@ -9,6 +9,7 @@ publish.workspace = true
 aes-gcm = { version = "0.10", features = ["zeroize"] }
 async-snmp = { workspace = true }
 base64 = { workspace = true }
+curve25519-dalek = { version = "5", default-features = false, features = ["alloc", "precomputed-tables", "zeroize"] }
 dotenvy = "0.15"
 ipnet = "2"
 # Zona waktu IANA tertanam: image produksi tidak memuat tzdata.

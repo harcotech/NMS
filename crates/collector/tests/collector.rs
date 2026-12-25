@@ -96,6 +96,10 @@ impl Running {
 }
 
 async fn start(db: &PgPool) -> TestResult<Running> {
+    start_with(db, false).await
+}
+
+async fn start_with(db: &PgPool, vpn: bool) -> TestResult<Running> {
     let any = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let config = CollectorConfig {
         common: CommonConfig {
@@ -109,7 +113,12 @@ async fn start(db: &PgPool) -> TestResult<Running> {
         trap_bind: any,
         syslog_udp_bind: any,
         syslog_tcp_bind: any,
-        allowed: vec!["127.0.0.0/24".parse()?],
+        allowed: if vpn {
+            Vec::new()
+        } else {
+            vec!["127.0.0.0/24".parse()?]
+        },
+        allow_vpn: vpn,
         max_logs_per_device: LIMIT,
         retention_days: 14,
         heartbeat: None,
@@ -455,5 +464,37 @@ async fn an_oversized_trap_does_not_lose_its_batch(db: PgPool) -> TestResult {
         .fetch_one(&db)
         .await?;
     assert!((1900..=2000).contains(&longest), "{longest}");
+    running.stop().await
+}
+
+/// Jaringan site VPN diterima dan dicabut tanpa memulai ulang collector.
+#[sqlx::test(migrations = "../../migrations")]
+async fn vpn_networks_are_followed(db: PgPool) -> TestResult {
+    let running = start_with(&db, true).await?;
+    let sender = UdpSocket::bind("127.0.0.7:0").await?;
+    let send = async |text: &str| sender.send_to(text.as_bytes(), running.at.syslog_udp).await;
+    send("<30>ditolak").await?;
+    sqlx::query(
+        "INSERT INTO vpn_peers (name, public_key, preshared_key_enc, tunnel_ip, allowed_subnets)
+         VALUES ('Pamah', repeat('A', 44), '', '10.99.10.2', '{127.0.0.0/29}')",
+    )
+    .execute(&db)
+    .await?;
+    let count = "SELECT count(*) FROM device_logs WHERE message = 'diterima'";
+    let mut stored = 0i64;
+    for _ in 0..80 {
+        send("<30>diterima").await?;
+        sleep(Duration::from_millis(100)).await;
+        stored = sqlx::query_scalar(count).fetch_one(&db).await?;
+        if stored > 0 {
+            break;
+        }
+    }
+    assert!(stored > 0, "jaringan site belum diterima");
+    let refused: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM device_logs WHERE message = 'ditolak'")
+            .fetch_one(&db)
+            .await?;
+    assert_eq!(refused, 0);
     running.stop().await
 }

@@ -13,7 +13,7 @@ use nms_shared::config::CollectorConfig;
 use nms_shared::crypto::SecretCipher;
 use nms_shared::events::{Event, publish};
 use nms_shared::snmp::trap::{Engine, Registry, TrapReceiver};
-use nms_shared::{AppError, db};
+use nms_shared::{AppError, db, vpn};
 use serde_json::json;
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -55,6 +55,7 @@ pub struct Service {
     retention_days: u16,
     heartbeat: Option<PathBuf>,
     allowed: Vec<ipnet::IpNet>,
+    allow_vpn: bool,
 }
 
 pub struct Addresses {
@@ -110,6 +111,7 @@ impl Service {
             retention_days: config.retention_days,
             heartbeat: config.heartbeat,
             allowed: config.allowed,
+            allow_vpn: config.allow_vpn,
         })
     }
 
@@ -135,11 +137,14 @@ impl Service {
             retention_days,
             heartbeat,
             allowed,
+            allow_vpn,
         } = self;
         let mut keeper = Keeper {
             db,
             cipher,
-            allowed,
+            fixed: allowed,
+            allow_vpn,
+            allowed: Vec::new(),
             registry: traps.registry(),
             intake: Arc::clone(&intake),
             stats,
@@ -284,6 +289,10 @@ async fn read_stream(mut stream: TcpStream, source: IpAddr, intake: Arc<Intake>,
 struct Keeper {
     db: PgPool,
     cipher: SecretCipher,
+    /// Dari `COLLECTOR_ALLOWED_CIDRS`.
+    fixed: Vec<ipnet::IpNet>,
+    allow_vpn: bool,
+    /// Yang sedang berlaku: `fixed` ditambah jaringan site VPN.
     allowed: Vec<ipnet::IpNet>,
     registry: Registry,
     intake: Arc<Intake>,
@@ -324,6 +333,17 @@ impl Keeper {
     }
 
     async fn reload(&mut self) -> Result<(), AnyError> {
+        let mut allowed = self.fixed.clone();
+        if self.allow_vpn {
+            allowed.extend(vpn::networks(&self.db).await?);
+        }
+        if allowed != self.allowed {
+            tracing::info!(networks = allowed.len(), "jaringan pengirim diperbarui");
+            self.intake.set_allowed(allowed.clone());
+            self.allowed = allowed;
+            // Perangkat yang tadinya di luar jaringan harus dikenali ulang.
+            self.known = None;
+        }
         let rows = directory::rows(&self.db).await?;
         if self.known.as_ref() == Some(&rows) && self.refreshed.elapsed() < REFRESH {
             return Ok(());

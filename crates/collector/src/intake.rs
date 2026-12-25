@@ -51,7 +51,7 @@ pub struct LinkReport {
 pub struct Stats {
     pub traps: AtomicU64,
     pub syslogs: AtomicU64,
-    /// Pengirim di luar `COLLECTOR_ALLOWED_CIDRS`.
+    /// Pengirim di luar jaringan yang diizinkan.
     pub refused: AtomicU64,
     pub rate_limited: AtomicU64,
     pub stored: AtomicU64,
@@ -60,7 +60,7 @@ pub struct Stats {
 }
 
 pub struct Intake {
-    allowed: Vec<IpNet>,
+    allowed: RwLock<Vec<IpNet>>,
     zone: AppTimezone,
     directory: RwLock<Arc<Directory>>,
     limiter: Mutex<Limiter>,
@@ -79,7 +79,7 @@ impl Intake {
         stats: Arc<Stats>,
     ) -> Self {
         Self {
-            allowed,
+            allowed: RwLock::new(allowed),
             zone,
             directory: RwLock::default(),
             limiter: Mutex::new(Limiter::new(limit)),
@@ -87,6 +87,10 @@ impl Intake {
             links,
             stats,
         }
+    }
+
+    pub fn set_allowed(&self, allowed: Vec<IpNet>) {
+        *self.allowed.write().unwrap_or_else(PoisonError::into_inner) = allowed;
     }
 
     pub fn set_directory(&self, directory: Directory) {
@@ -115,7 +119,12 @@ impl Intake {
     }
 
     pub fn is_allowed(&self, ip: IpAddr) -> bool {
-        let allowed = self.allowed.iter().any(|net| net.contains(&ip));
+        let allowed = self
+            .allowed
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|net| net.contains(&ip));
         if !allowed {
             self.stats.refused.fetch_add(1, Relaxed);
         }

@@ -1,6 +1,7 @@
 //! Satu-satunya pintu ke library SNMP. Kode lain tidak boleh memakai `async_snmp` langsung.
 
 pub mod optics;
+pub mod probe;
 pub mod trap;
 
 use std::collections::BTreeMap;
@@ -119,7 +120,7 @@ impl From<Box<async_snmp::Error>> for SnmpError {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SystemInfo {
     pub descr: Option<String>,
     pub object_id: Option<String>,

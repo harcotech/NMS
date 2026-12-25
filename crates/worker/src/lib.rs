@@ -3,6 +3,7 @@ pub mod gateway;
 pub mod notify;
 pub mod outbox;
 pub mod poll;
+pub mod probes;
 pub mod rate;
 pub mod retention;
 pub mod rules;

@@ -21,6 +21,7 @@ import { UsersPage } from '@/pages/users'
 
 // Jarang menjadi halaman pertama. Pustaka grafiknya dimuat terpisah lagi, di `series-card.tsx`.
 const OpticsPage = lazy(() => import('@/pages/optics').then((m) => ({ default: m.OpticsPage })))
+const VpnPage = lazy(() => import('@/pages/vpn').then((m) => ({ default: m.VpnPage })))
 const DevicePage = lazy(() => import('@/pages/device').then((m) => ({ default: m.DevicePage })))
 
 export default function App() {
@@ -67,6 +68,7 @@ function SignedIn() {
             <Route path="reports" element={<ReportsPage />} />
             {operate && <Route path="notifications" element={<NotificationsPage />} />}
             {admin && <Route path="pops" element={<PopsPage />} />}
+            {admin && <Route path="vpn" element={<VpnPage />} />}
             {admin && <Route path="users" element={<UsersPage />} />}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>

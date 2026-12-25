@@ -121,7 +121,39 @@ sudo docker compose exec worker nms-worker test-notify
 - SFP dibaca tiap 5 menit. Batas redaman kosong sampai diatur per port lewat menu Redaman, tombol **Atur batas**.
   Pakai angka sensitivitas dari datasheet SFP.
 
+### VPN ke jaringan switch
+
+Dipakai bila switch hanya punya IP lokal. Router di tiap site menghubungi server, jadi site tidak butuh IP publik.
+
+1. Matikan dulu WireGuard lain di server yang memakai UDP 51820, atau isi `VPN_PORT` di `/opt/nms/.env`.
+2. Aktifkan. Perintah ini juga menyalakan penerima trap dan syslog:
+
+   ```sh
+   sudo bash /opt/nms/deploy.sh vpn
+   ```
+
+3. Buka UDP 51820 di firewall penyedia VPS dan `ufw` bila aktif.
+4. Di web, menu **VPN / Site**: isi **Alamat publik**, tambah site beserta jaringan switchnya, lalu salin **Config**.
+   Domain harus mengarah langsung ke server, tanpa proxy seperti Cloudflare.
+5. Pasang config di router. Untuk MikroTik (RouterOS 7), tempel di terminal, lalu geser semua aturan berkomentar `NMS` ke
+   atas aturan firewall dan NAT lain dengan urutan yang sama. Untuk Linux, simpan sebagai `/etc/wireguard/wg-nms.conf`
+   dengan izin 600, lalu `systemctl enable --now wg-quick@wg-nms`.
+6. Di switch, arahkan trap ke `10.99.10.1` port 162 dan syslog ke `10.99.10.1` port 514, lalu izinkan SNMP dari
+   `10.99.10.1`. Gateway switch harus router site itu; bila bukan, tambahkan rute ke `10.99.10.0/24`.
+
+- **Config berisi kunci.** Jangan dikirim lewat chat. Salinan kunci site di NMS dihapus setelah site tersambung.
+- **Site hanya bisa mengirim trap, syslog, dan ping ke NMS.** Site tidak bisa mencapai database, internet server, atau
+  site lain. NMS tidak melakukan NAT, jadi alamat asli switch tetap terlihat.
+- **Rentang yang tidak bisa dipakai site:** `10.99.10.0/24` dan jaringan Docker milik NMS. Alamat Docker NMS terlihat dengan
+  `sudo docker compose exec vpn-gateway ip -4 addr`.
+- Hanya container `vpn-gateway` yang punya hak `NET_ADMIN`, dan hanya atas jaringannya sendiri. Worker dan collector
+  menumpang jaringan itu, sehingga ikut dimulai ulang sekitar 15 detik setelah gateway mulai ulang.
+- **Mematikan VPN:** hapus `:deploy/vpn.yml` dari `COMPOSE_FILE` dan `vpn` dari `COMPOSE_PROFILES` di `.env`, isi
+  `COLLECTOR_ALLOWED_CIDRS` atau hapus juga `collector`, lalu jalankan `sudo bash /opt/nms/deploy.sh`.
+
 ### Trap dan syslog dari switch
+
+Dengan VPN di atas, bagian `.env` ini tidak diperlukan. Tanpa VPN bawaan:
 
 `collector` menerima SNMP trap (UDP 162) dan syslog (UDP dan TCP 514). Bawaannya mati. Isi di `.env`:
 
@@ -163,7 +195,7 @@ sudo bash /opt/nms/deploy.sh backup
 Ini **mengganti seluruh isi database**. Pakai `.env` dengan `SNMP_CRYPTO_KEY` yang sama seperti saat backup dibuat.
 
 ```sh
-sudo docker compose stop api worker collector
+sudo docker compose --profile "*" stop api worker collector vpn-gateway
 sudo docker compose exec -T postgres dropdb -U nms --maintenance-db postgres nms
 sudo docker compose exec -T postgres createdb -U nms --maintenance-db postgres nms
 sudo docker compose exec -T postgres pg_restore -U nms -d nms --exit-on-error < backups/NAMA.dump
@@ -187,7 +219,8 @@ sudo docker compose up -d --wait
 - [ ] Pesan uji masuk ke grup WhatsApp yang benar.
 - [ ] `timedatectl` menunjukkan jam tersinkron, dan NTP aktif di switch.
 - [ ] `source_ip` di log adalah alamat switch, bukan alamat Docker atau router.
-- [ ] Dari internet hanya port 80, 443, dan SSH yang terbuka; 162 dan 514 hanya di alamat VPN.
+- [ ] Dari internet hanya port 80, 443, SSH, dan UDP VPN yang terbuka; 162 dan 514 hanya di alamat VPN.
+- [ ] Setelah server di-restart, `sudo docker compose ps` menunjukkan semua container `healthy` dan site VPN terhubung lagi.
 - [ ] SNMP di switch hanya mengizinkan alamat server, read-only, dan memakai SNMPv3 bila didukung.
 - [ ] Paket server terbaru, terutama Nginx yang menghadap internet: `sudo apt update && sudo apt upgrade`. Lakukan saat sepi,
       karena aplikasi lain di server ikut terpengaruh.

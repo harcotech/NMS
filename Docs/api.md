@@ -55,6 +55,12 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `POST /notifications/channels` | admin | `{name, provider, target, base_url?, session?, secret?, min_severity?, is_fallback?, enabled?}` |
 | `PATCH, DELETE /notifications/channels/{id}` | admin | kanal dari `.env` ditolak (409) |
 | `POST /notifications/test` | admin | `{channel_id}`; 202, hasilnya di riwayat |
+| `GET /vpn/server` | admin | public key, alamat publik, dan keadaan gateway; kunci privat tidak pernah dikembalikan |
+| `PATCH /vpn/server` | admin | `{endpoint_host}` |
+| `GET /vpn/peers` | admin | semua site beserta handshake dan RX/TX |
+| `POST /vpn/peers` | admin | `{name, allowed_subnets, public_key?, enabled?}`; lihat VPN |
+| `PATCH, DELETE /vpn/peers/{id}` | admin | `name`, `allowed_subnets`, `enabled`, `public_key`, `regenerate_keys` |
+| `GET /vpn/peers/{id}/config` | admin | `format=wg` atau `mikrotik`; **berisi kunci**, `no-store`, dan setiap pengambilan dicatat |
 | `GET /notifications/outbox` | operator | `status`, `channel_id`, `limit`, `offset` |
 | `POST /notifications/outbox/{id}/retry` | operator | hanya untuk `failed` dan `dead` |
 
@@ -153,3 +159,18 @@ Pesan hanya penunjuk apa yang berubah. Klien mengambil datanya lewat REST, jadi 
 | `{"type":"notifications"}` | dashboard | antrean notifikasi atau keadaan gateway berubah |
 | `{"type":"logs"}` | logs | ada log perangkat baru; paling sering sekali per detik |
 | `{"type":"resync"}` | selalu | ada event yang mungkin terlewat; muat ulang semuanya |
+
+## VPN
+
+- `allowed_subnets` berupa IPv4 CIDR dengan alamat jaringan yang tepat, paling luas /8. Ditolak (422) bila termasuk
+  127.0.0.0/8, 169.254.0.0/16, 0.0.0.0/0, atau multicast, atau bertumpang tindih dengan terowongan, site lain, maupun
+  jaringan internal NMS.
+- Tanpa `public_key`, NMS membuat kunci site dan menyimpannya terenkripsi hanya sampai site pertama kali tersambung.
+  Setelah itu `has_private_key` menjadi `false` dan config hanya memuat petunjuk pengisian. Router baru memerlukan
+  `{"regenerate_keys": true}`.
+- Config ditolak (409) selama `endpoint_host` kosong.
+- `connected` berarti ada handshake dalam 3 menit terakhir. `rx_bytes` dan `tx_bytes` dihitung dari sisi server sejak
+  gateway terakhir menyala.
+- Event WebSocket `{"type": "vpn"}`, topik `dashboard`: pengaturan atau sambungan site berubah.
+- `POST /devices/{id}/test-snmp` untuk perangkat di balik VPN dijalankan worker. Bila worker tidak menjawab, `error.code`
+  berisi `worker_unavailable`.

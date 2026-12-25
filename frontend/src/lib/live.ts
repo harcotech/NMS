@@ -22,6 +22,7 @@ export type LiveEvent =
   | { type: 'link_status'; link_id: string; status: NetworkLink['status'] }
   | { type: 'logs' }
   | { type: 'notifications' }
+  | { type: 'vpn' }
   | { type: 'resync' }
   // Jawaban atas `subscribe`.
   | { type: 'subscribed' }
@@ -90,6 +91,8 @@ export function affected(event: LiveEvent): QueryKey[] {
       return [['summary'], ['links']]
     case 'notifications':
       return [['summary'], ['notifications']]
+    case 'vpn':
+      return [['summary'], ['vpn']]
     case 'logs':
       return [['logs']]
     case 'resync':

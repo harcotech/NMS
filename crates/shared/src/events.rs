@@ -54,6 +54,8 @@ pub enum Event {
     Logs,
     /// Antrean notifikasi atau keadaan gateway berubah.
     Notifications,
+    /// Pengaturan VPN atau status sambungan site berubah.
+    Vpn,
     /// Alert perangkat ini dibuat, di-acknowledge, atau selesai.
     Alerts {
         device_id: Uuid,

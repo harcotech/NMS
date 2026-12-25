@@ -132,6 +132,31 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
 
+  # Satu-satunya container dengan hak mengubah jaringan, dan hanya di jaringannya sendiri. Aktif lewat
+  # `deploy.sh vpn`, yang juga memasang deploy/vpn.yml. WireGuard berjalan di kernel server.
+  vpn-gateway:
+    <<: *hardening
+    profiles: [vpn]
+    image: nms-vpn-gateway
+    build:
+      context: .
+      dockerfile: deploy/docker/backend.Dockerfile
+      target: vpn-gateway
+    mem_limit: 64m
+    cap_add: [NET_ADMIN]
+    sysctls:
+      # Yang diteruskan dibatasi firewall gateway; tanpa NAT.
+      net.ipv4.ip_forward: 1
+      # Collector tanpa root membuka port 162 dan 514 di dalam VPN.
+      net.ipv4.ip_unprivileged_port_start: 0
+    environment:
+      <<: *backend-env
+      VPN_PORT: ${VPN_PORT:-51820}
+    ports: ["${VPN_PORT:-51820}:${VPN_PORT:-51820}/udp"]
+    networks: [db, snmp]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
   frontend:
     <<: *hardening
     image: nms-frontend

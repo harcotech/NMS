@@ -1,15 +1,13 @@
 //! Inventaris perangkat dan uji koneksi SNMP.
 
 use std::net::IpAddr;
-use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use nms_shared::credentials;
 use nms_shared::snmp::{
-    self, AuthProtocol, Credentials, PrivProtocol, SecurityLevel, SnmpError, SnmpVersion,
-    SystemInfo,
+    self, AuthProtocol, Credentials, PrivProtocol, SecurityLevel, SnmpVersion, probe,
 };
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -23,9 +21,6 @@ use crate::error::{ApiError, ApiResult};
 use crate::extract::{ApiJson, ApiPath, ApiQuery, default_limit, nullable};
 use crate::limit::Key;
 use crate::users::Role;
-
-const TEST_TIMEOUT: Duration = Duration::from_secs(3);
-const TEST_RETRIES: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
@@ -374,79 +369,16 @@ pub async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Perangkat yang tidak menjawab adalah hasil uji yang sah, jadi tetap 200.
-#[derive(Serialize)]
-pub struct TestResult {
-    success: bool,
-    duration_ms: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    system: Option<SystemInfo>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<TestError>,
-}
-
-#[derive(Serialize)]
-struct TestError {
-    code: &'static str,
-    message: String,
-}
-
 pub async fn test_snmp(
     Operator(actor): Operator,
     State(state): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
-) -> ApiResult<Json<TestResult>> {
+) -> ApiResult<Json<probe::TestResult>> {
     state.limits.test_snmp.check(Key::User(actor.id))?;
-    let device = find(&state.db, id).await?;
-    let credentials = credentials::load(&state.db, &state.cipher, id).await?;
-    let port = u16::try_from(device.snmp_port).map_err(ApiError::internal)?;
-    let start = Instant::now();
-    let result = snmp::probe(
-        &device.hostname_or_ip,
-        port,
-        &credentials,
-        TEST_TIMEOUT,
-        TEST_RETRIES,
-    )
-    .await;
-    let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    tracing::info!(actor = %actor.id, device = %id, success = result.is_ok(), "uji SNMP");
-    let (system, error) = match result {
-        Ok(system) => (Some(system), None),
-        Err(error) => (None, Some(explain(&error, &credentials))),
-    };
-    Ok(Json(TestResult {
-        success: error.is_none(),
-        duration_ms,
-        system,
-        error,
-    }))
-}
-
-fn explain(error: &SnmpError, credentials: &Credentials) -> TestError {
-    let code = match error {
-        SnmpError::Resolve => "resolve",
-        SnmpError::ForbiddenAddress => "forbidden_address",
-        SnmpError::Timeout => "timeout",
-        SnmpError::UnknownUser => "unknown_user",
-        SnmpError::WrongAuth => "wrong_auth",
-        SnmpError::InvalidCredentials(_) => "invalid_credentials",
-        SnmpError::Protocol(_) => "protocol",
-    };
-    // Untuk kesalahan ini perangkat diam saja, jadi sebutkan kemungkinannya.
-    let hint = match (error, credentials) {
-        (SnmpError::Timeout, Credentials::V2c { .. }) => {
-            ". Periksa alamat, port, community, dan izin akses SNMP di perangkat"
-        }
-        (SnmpError::Timeout, Credentials::V3 { .. }) => {
-            ". Periksa alamat, port, protokol dan password privacy, serta izin akses SNMP di perangkat"
-        }
-        _ => "",
-    };
-    TestError {
-        code,
-        message: format!("{error}{hint}"),
-    }
+    find(&state.db, id).await?;
+    let result = probe::run_reachable(&state.db, &state.cipher, id).await?;
+    tracing::info!(actor = %actor.id, device = %id, success = result.success, "uji SNMP");
+    Ok(Json(result))
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ Monitoring switch lewat SNMP v2c/v3. Rust (Axum API + worker Tokio terpisah), Po
 
 - `crates/shared`: konfigurasi, kripto, database, klien SNMP, event. `crates/api`: REST dan WebSocket. `crates/worker`: polling, verifikasi port, status jalur, alert, notifikasi. Status jalur hanya diubah lewat `correlate::apply`; semua pesan keluar lewat `notification_outbox` dan dikirim `notify`.
 - `crates/collector`: penerima trap dan syslog. Tidak pernah mengubah status port; itu tugas polling. Di produksi hanya berjalan dengan `COMPOSE_PROFILES=collector`.
+- `crates/vpn-gateway`: memasang site dari `vpn_peers` ke WireGuard. **Satu-satunya container dengan `NET_ADMIN`**; jangan pernah memberikannya ke `api` atau `frontend`. Aturan kunci, CIDR, dan config ada di `crates/shared/src/vpn.rs`. Worker dan collector menumpang jaringannya lewat `deploy/vpn.yml`; `api` tidak, jadi uji SNMP ke site dititipkan ke worker.
 - `frontend/`: React. `migrations/`: SQLx. `deploy/` dan `deploy.sh`: produksi.
 - `scripts/snmp-spike`: PoC untuk uji ke switch nyata, bukan kode produksi dan di luar workspace.
 
@@ -62,6 +63,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 npm --prefix frontend run dev         # http://localhost:5173, butuh API berjalan
 npm --prefix frontend run build && npm --prefix frontend run lint && npm --prefix frontend test
+deploy/smoke/vpn.sh                  # tunnel WireGuard sungguhan ke site tiruan
 deploy/smoke/run.sh                  # stack produksi lengkap dengan simulator, proyek sementara
 docker compose --profile snmp up -d snmpd   # agen net-snmp di 127.0.0.1:1161/udp
 ```

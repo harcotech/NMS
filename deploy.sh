@@ -3,6 +3,7 @@
 #
 #   sudo bash deploy.sh            pasang, atau perbarui ke versi terbaru
 #   sudo bash deploy.sh backup     cadangkan database ke /opt/nms/backups
+#   sudo bash deploy.sh vpn        aktifkan VPN ke jaringan switch, lalu perbarui
 #
 # NMS berjalan di Docker dan hanya terbuka di 127.0.0.1. Nginx di server ini yang melayani domainnya,
 # jadi situs lain di server yang sama tidak terganggu.
@@ -122,9 +123,40 @@ WA_MIN_SEVERITY=critical
 #COMPOSE_PROFILES=collector
 #COLLECTOR_LISTEN_IP=
 #COLLECTOR_ALLOWED_CIDRS=
+# Port UDP publik untuk VPN. Aktifkan VPN dengan: sudo bash deploy.sh vpn
+#VPN_PORT=51820
 ENV
   )
   mv .env.new .env
+}
+
+env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
+
+set_env() { # nama nilai
+  if grep -q "^$1=" .env; then sed -i "s|^$1=.*|$1=$2|" .env; else printf '%s=%s\n' "$1" "$2" >>.env; fi
+}
+
+vpn_enabled() { [[ ,$(env_value COMPOSE_PROFILES), == *,vpn,* ]]; }
+
+# Hanya memeriksa server dan mengubah .env; container dijalankan start_stack.
+enable_vpn() {
+  say "Mengaktifkan VPN"
+  local port files profiles name
+  port=$(env_value VPN_PORT)
+  port=${port:-51820}
+  modprobe wireguard || die "kernel server ini tidak punya WireGuard. Butuh Ubuntu 20.04 ke atas dengan kernel bawaan."
+  echo wireguard >/etc/modules-load.d/nms-wireguard.conf
+  if ! vpn_enabled && [ -n "$(ss -Hlun "sport = :$port")" ]; then
+    die "UDP $port sudah dipakai. Bila oleh WireGuard di server ini (wg show), matikan dulu, atau isi VPN_PORT lain di $DIR/.env."
+  fi
+  files=$(env_value COMPOSE_FILE)
+  [ -n "$files" ] || die "COMPOSE_FILE tidak ada di $DIR/.env."
+  [[ :$files: == *:deploy/vpn.yml:* ]] || set_env COMPOSE_FILE "$files:deploy/vpn.yml"
+  profiles=$(env_value COMPOSE_PROFILES)
+  for name in collector vpn; do
+    [[ ,$profiles, == *,$name,* ]] || profiles=${profiles:+$profiles,}$name
+  done
+  set_env COMPOSE_PROFILES "$profiles"
 }
 
 # Untuk sambungan dari Nginx server ke container, yang tidak pernah keluar dari server ini.
@@ -296,6 +328,12 @@ backup() {
 
 schedule_backup() {
   echo "30 2 * * * root bash $DIR/deploy.sh backup >/dev/null" >/etc/cron.d/nms-backup
+  # Saat server menyala, Docker bisa menjalankan worker sebelum vpn-gateway, dan itu tidak dicobanya lagi.
+  if vpn_enabled; then
+    echo "@reboot root sleep 60; cd $DIR && docker compose up -d --no-build >/dev/null 2>&1" >/etc/cron.d/nms-start
+  else
+    rm -f /etc/cron.d/nms-start
+  fi
   command -v cron >/dev/null || echo "Peringatan: cron tidak terpasang, jadi backup harian tidak berjalan."
 }
 
@@ -306,7 +344,7 @@ main() {
       cd $DIR
       backup
       ;;
-    install)
+    install | vpn)
       command -v apt-get >/dev/null || die "skrip ini untuk Ubuntu atau Debian."
       check_resources
       check_clock
@@ -314,20 +352,22 @@ main() {
       command -v curl >/dev/null || apt_install curl
       fetch_code
       # Lanjutkan dengan versi skrip yang baru diambil.
-      exec bash $DIR/deploy.sh continue
+      exec bash $DIR/deploy.sh continue "${1:-install}"
       ;;
     continue)
       cd $DIR
       write_env
+      if [ "${2:-}" = vpn ]; then enable_vpn; fi
       write_internal_certificate
       start_stack
       setup_https
       schedule_backup
       create_admin
       say "Selesai: https://$DOMAIN"
+      if vpn_enabled; then echo "VPN aktif. Buka UDP $(env_value VPN_PORT | grep . || echo 51820) di firewall, lalu atur site di menu VPN / Site."; fi
       echo "Salin $DIR/.env ke tempat aman di luar server ini."
       ;;
-    *) die "argumen: (kosong) | backup" ;;
+    *) die "argumen: (kosong) | backup | vpn" ;;
   esac
 }
 

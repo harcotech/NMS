@@ -123,6 +123,7 @@ const COMPONENT: Record<string, string> = {
   worker: 'Pemantau (worker)',
   trap_receiver: 'Penerima trap',
   syslog_collector: 'Penerima syslog',
+  vpn_gateway: 'Gateway VPN',
 }
 
 /** Bagian NMS sendiri. Bila mati, status lain di halaman ini bisa sudah usang. */

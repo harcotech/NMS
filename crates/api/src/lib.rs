@@ -18,6 +18,7 @@ pub mod password;
 mod pops;
 mod reports;
 pub mod users;
+mod vpn;
 pub mod ws;
 
 use std::sync::Arc;
@@ -117,6 +118,10 @@ pub fn router(state: AppState, cors: CorsLayer) -> Router {
             "/notifications/outbox/{id}/retry",
             post(notifications::retry),
         )
+        .route("/vpn/server", get(vpn::server).patch(vpn::update_server))
+        .route("/vpn/peers", get(vpn::list).post(vpn::create))
+        .route("/vpn/peers/{id}", patch(vpn::update).delete(vpn::delete))
+        .route("/vpn/peers/{id}/config", get(vpn::config))
         .route("/auth/ws-ticket", post(ws::ticket))
         .route("/devices/{id}/test-snmp", post(devices::test_snmp))
         .route_layer(from_fn_with_state(state.clone(), auth::require_login));

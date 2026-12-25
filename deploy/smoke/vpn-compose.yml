@@ -1,0 +1,23 @@
+# Site tiruan: router WireGuard Linux, dan switch yang hanya bisa dicapai lewat router itu.
+services:
+  site-router:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM alpine:3.25
+        RUN apk add --no-cache wireguard-tools iproute2 bash
+    command: ["sleep", "infinity"]
+    init: true
+    cap_add: [NET_ADMIN]
+    sysctls: { net.ipv4.ip_forward: 1 }
+    networks:
+      snmp:
+      site: { ipv4_address: 192.168.77.2 }
+  site-switch:
+    build: deploy/docker/snmpd
+    cap_add: [NET_ADMIN]
+    networks:
+      site: { ipv4_address: 192.168.77.10 }
+networks:
+  site:
+    ipam: { config: [{ subnet: 192.168.77.0/24 }] }

@@ -28,9 +28,10 @@ pub enum Topic {
 impl Topic {
     pub fn of(event: &Event) -> Self {
         match event {
-            Event::Metrics { .. } | Event::DeviceStatus { .. } | Event::Notifications => {
-                Self::Dashboard
-            }
+            Event::Metrics { .. }
+            | Event::DeviceStatus { .. }
+            | Event::Notifications
+            | Event::Vpn => Self::Dashboard,
             Event::LinkEvent { .. } | Event::LinkStatus { .. } => Self::Links,
             Event::Alerts { .. } => Self::Alerts,
             Event::Logs => Self::Logs,

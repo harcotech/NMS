@@ -78,6 +78,13 @@ async fn every_protected_route_needs_login(db: PgPool) -> TestResult {
         ("PATCH", &format!("/notifications/channels/{zero}")),
         ("DELETE", &format!("/notifications/channels/{zero}")),
         ("POST", "/notifications/test"),
+        ("GET", "/vpn/server"),
+        ("PATCH", "/vpn/server"),
+        ("GET", "/vpn/peers"),
+        ("POST", "/vpn/peers"),
+        ("PATCH", &format!("/vpn/peers/{zero}")),
+        ("DELETE", &format!("/vpn/peers/{zero}")),
+        ("GET", &format!("/vpn/peers/{zero}/config")),
         ("GET", "/notifications/outbox"),
         ("POST", "/notifications/outbox/1/retry"),
     ] {

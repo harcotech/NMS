@@ -1,0 +1,21 @@
+# Dipasang `deploy.sh vpn`, bersama COMPOSE_PROFILES=collector,vpn.
+#
+# Worker dan collector menumpang jaringan vpn-gateway, jadi bisa mencapai site tanpa hak mengubah jaringan.
+# Port trap dan syslog hanya ada di dalam VPN; tidak ada yang dibuka di server.
+services:
+  worker: &guest
+    network_mode: service:vpn-gateway
+    networks: !reset null
+    environment: { SHARED_NETWORK: "true" }
+    depends_on:
+      vpn-gateway: { condition: service_healthy, restart: true }
+
+  collector:
+    <<: *guest
+    ports: !reset []
+    environment:
+      SHARED_NETWORK: "true"
+      COLLECTOR_ALLOW_VPN: "true"
+      COLLECTOR_TRAP_BIND: 10.99.10.1:162
+      COLLECTOR_SYSLOG_UDP_BIND: 10.99.10.1:514
+      COLLECTOR_SYSLOG_TCP_BIND: 10.99.10.1:514

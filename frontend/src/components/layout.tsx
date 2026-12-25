@@ -10,6 +10,7 @@ import {
   MessageCircle,
   Network,
   ScrollText,
+  ShieldCheck,
   Users,
   Wifi,
   WifiOff,
@@ -36,6 +37,7 @@ const LINKS = [
   { to: '/notifications', label: 'Notifikasi', icon: MessageCircle, needs: 'operate' },
   { to: '/reports', label: 'Laporan', icon: ChartNoAxesColumn },
   { to: '/pops', label: 'POP', icon: MapPin, needs: 'admin' },
+  { to: '/vpn', label: 'VPN / Site', icon: ShieldCheck, needs: 'admin' },
   { to: '/users', label: 'Pengguna', icon: Users, needs: 'admin' },
 ] as const satisfies readonly { to: string; label: string; icon: LucideIcon; needs?: 'admin' | 'operate' }[]
 

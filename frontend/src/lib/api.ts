@@ -354,6 +354,45 @@ export interface Summary {
   }[]
 }
 
+export interface VpnServer {
+  public_key: string
+  /** `null` sampai diisi admin. */
+  endpoint_host: string | null
+  listen_port: number
+  tunnel_cidr: string
+  server_ip: string
+  /** `null` bila gateway belum pernah berjalan. */
+  gateway_status: 'ok' | 'degraded' | 'down' | null
+  gateway_seen_at: string | null
+  problems: string[]
+}
+
+export interface VpnPeer {
+  id: string
+  name: string
+  public_key: string
+  has_private_key: boolean
+  tunnel_ip: string
+  allowed_subnets: string[]
+  enabled: boolean
+  connected: boolean
+  last_handshake_at: string | null
+  /** Dari sudut pandang server, sejak gateway terakhir menyala. */
+  rx_bytes: number
+  tx_bytes: number
+  config_exported_at: string | null
+  config_exported_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface VpnConfig {
+  format: 'wg' | 'mikrotik'
+  sensitive: true
+  has_private_key: boolean
+  content: string
+}
+
 export interface AvailabilityReport {
   from: string
   to: string

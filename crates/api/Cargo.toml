@@ -11,6 +11,7 @@ axum = { version = "0.8", features = ["ws"] }
 axum-extra = { version = "0.12", features = ["cookie"] }
 base64 = { workspace = true }
 getrandom = "0.4"
+ipnet = "2"
 rpassword = "7"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 nms-shared = { workspace = true }
