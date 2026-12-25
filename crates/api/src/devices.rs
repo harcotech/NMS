@@ -47,6 +47,11 @@ pub struct Device {
     poll_interval_sec: i32,
     enabled: bool,
     status: DeviceStatus,
+    pop_id: Option<Uuid>,
+    pop_name: Option<String>,
+    /// `null` bila tidak sedang maintenance.
+    #[serde(with = "time::serde::rfc3339::option")]
+    maintenance_until: Option<OffsetDateTime>,
     sys_descr: Option<String>,
     sys_object_id: Option<String>,
     sys_uptime_cs: Option<i64>,
@@ -90,12 +95,16 @@ macro_rules! select_device {
                     d.poll_interval_sec, d.enabled, d.status, d.sys_descr, d.sys_object_id,
                     d.sys_uptime_cs, d.sys_name, d.sys_location, d.sys_contact,
                     d.last_polled_at, d.last_seen_at, d.created_at, d.updated_at,
+                    d.pop_id, p.name AS pop_name,
+                    CASE WHEN d.maintenance_until > now() THEN d.maintenance_until END
+                        AS maintenance_until,
                     d.snmp_version, c.v3_username, c.v3_security_level, c.v3_auth_protocol,
                     c.v3_priv_protocol,
                     c.community_enc IS NOT NULL AS has_community,
                     c.v3_auth_key_enc IS NOT NULL AS has_auth_password,
                     c.v3_priv_key_enc IS NOT NULL AS has_priv_password
-             FROM devices d LEFT JOIN device_snmp_credentials c ON c.device_id = d.id ",
+             FROM devices d LEFT JOIN device_snmp_credentials c ON c.device_id = d.id
+                  LEFT JOIN pops p ON p.id = d.pop_id ",
             $tail
         )
     };
@@ -145,6 +154,7 @@ pub struct NewDevice {
     poll_interval_sec: i32,
     #[serde(default = "default_enabled")]
     enabled: bool,
+    pop_id: Option<Uuid>,
     snmp: CredentialsInput,
 }
 
@@ -180,6 +190,8 @@ pub struct DevicePatch {
     #[validate(range(min = 10, max = 86400, message = "harus 10 sampai 86400 detik"))]
     poll_interval_sec: Option<i32>,
     enabled: Option<bool>,
+    #[serde(default, deserialize_with = "nullable")]
+    pop_id: Option<Option<Uuid>>,
     snmp: Option<CredentialsInput>,
 }
 
@@ -195,6 +207,7 @@ pub struct Filter {
     #[validate(length(max = 128, message = "maksimal 128 karakter"))]
     search: Option<String>,
     status: Option<DeviceStatus>,
+    pop_id: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -207,7 +220,8 @@ macro_rules! matching {
     () => {
         "WHERE ($1::text IS NULL OR strpos(lower(d.name), lower($1)) > 0
                                  OR strpos(lower(d.hostname_or_ip), lower($1)) > 0)
-           AND ($2::text IS NULL OR d.status = $2) "
+           AND ($2::text IS NULL OR d.status = $2)
+           AND ($3::uuid IS NULL OR d.pop_id = $3) "
     };
 }
 
@@ -219,12 +233,13 @@ pub async fn list(
     const ITEMS: &str = concat!(
         select_device!(""),
         matching!(),
-        "ORDER BY lower(d.name), d.id LIMIT $3 OFFSET $4"
+        "ORDER BY lower(d.name), d.id LIMIT $4 OFFSET $5"
     );
     const TOTAL: &str = concat!("SELECT count(*) FROM devices d ", matching!());
     let items = sqlx::query_as(ITEMS)
         .bind(&filter.search)
         .bind(filter.status)
+        .bind(filter.pop_id)
         .bind(filter.limit)
         .bind(filter.offset)
         .fetch_all(&state.db)
@@ -232,12 +247,13 @@ pub async fn list(
     let total = sqlx::query_scalar(TOTAL)
         .bind(&filter.search)
         .bind(filter.status)
+        .bind(filter.pop_id)
         .fetch_one(&state.db)
         .await?;
     Ok(Json(DeviceList { items, total }))
 }
 
-async fn find(db: impl sqlx::PgExecutor<'_>, id: Uuid) -> ApiResult<Device> {
+pub async fn find(db: impl sqlx::PgExecutor<'_>, id: Uuid) -> ApiResult<Device> {
     sqlx::query_as(select_device!("WHERE d.id = $1"))
         .bind(id)
         .fetch_optional(db)
@@ -263,8 +279,8 @@ pub async fn create(
     let mut tx = state.db.begin().await?;
     sqlx::query(
         "INSERT INTO devices (id, name, hostname_or_ip, vendor, model, snmp_version, snmp_port,
-                              poll_interval_sec, enabled)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                              poll_interval_sec, enabled, pop_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(id)
     .bind(input.name)
@@ -275,6 +291,7 @@ pub async fn create(
     .bind(input.snmp_port)
     .bind(input.poll_interval_sec)
     .bind(input.enabled)
+    .bind(input.pop_id)
     .execute(&mut *tx)
     .await?;
     credentials::store(&mut tx, &state.cipher, id, &credentials).await?;
@@ -309,7 +326,8 @@ pub async fn update(
              enabled = coalesce($10, enabled),
              snmp_version = coalesce($11, snmp_version),
              status = CASE WHEN $12 THEN 'unknown' ELSE status END,
-             consecutive_failures = CASE WHEN $12 THEN 0 ELSE consecutive_failures END
+             consecutive_failures = CASE WHEN $12 THEN 0 ELSE consecutive_failures END,
+             pop_id = CASE WHEN $13 THEN $14 ELSE pop_id END
          WHERE id = $1",
     )
     .bind(id)
@@ -324,6 +342,8 @@ pub async fn update(
     .bind(input.enabled)
     .bind(credentials.as_ref().map(Credentials::version))
     .bind(connection_changed)
+    .bind(input.pop_id.is_some())
+    .bind(input.pop_id.flatten())
     .execute(&mut *tx)
     .await?;
     if updated.rows_affected() == 0 {

@@ -10,11 +10,17 @@ import { createQueryClient } from '@/lib/live'
 import { AlertsPage } from '@/pages/alerts'
 import { DashboardPage } from '@/pages/dashboard'
 import { DevicesPage } from '@/pages/devices'
+import { LinkPage } from '@/pages/link'
+import { LinksPage } from '@/pages/links'
 import { LoginPage } from '@/pages/login'
+import { LogsPage } from '@/pages/logs'
+import { NotificationsPage } from '@/pages/notifications'
+import { PopsPage } from '@/pages/pops'
 import { ReportsPage } from '@/pages/reports'
 import { UsersPage } from '@/pages/users'
 
-// Pustaka grafik besar dan hanya dipakai di halaman ini.
+// Pustaka grafik besar dan hanya dipakai di kedua halaman ini.
+const OpticsPage = lazy(() => import('@/pages/optics').then((m) => ({ default: m.OpticsPage })))
 const DevicePage = lazy(() => import('@/pages/device').then((m) => ({ default: m.DevicePage })))
 
 export default function App() {
@@ -44,7 +50,7 @@ export default function App() {
 
 function SignedIn() {
   const [client] = useState(createQueryClient)
-  const { admin } = usePermissions()
+  const { admin, operate } = usePermissions()
   return (
     <QueryClientProvider client={client}>
       <BrowserRouter>
@@ -53,8 +59,14 @@ function SignedIn() {
             <Route index element={<DashboardPage />} />
             <Route path="devices" element={<DevicesPage />} />
             <Route path="devices/:id" element={<DevicePage />} />
+            <Route path="links" element={<LinksPage />} />
+            <Route path="links/:id" element={<LinkPage />} />
+            <Route path="optics" element={<OpticsPage />} />
+            <Route path="logs" element={<LogsPage />} />
             <Route path="alerts" element={<AlertsPage />} />
             <Route path="reports" element={<ReportsPage />} />
+            {operate && <Route path="notifications" element={<NotificationsPage />} />}
+            {admin && <Route path="pops" element={<PopsPage />} />}
             {admin && <Route path="users" element={<UsersPage />} />}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>

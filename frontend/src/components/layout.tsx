@@ -1,5 +1,20 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Bell, ChartNoAxesColumn, LayoutDashboard, LogOut, Network, Users, Wifi, WifiOff } from 'lucide-react'
+import {
+  Bell,
+  Cable,
+  ChartNoAxesColumn,
+  LayoutDashboard,
+  LogOut,
+  type LucideIcon,
+  MapPin,
+  MessageCircle,
+  Network,
+  ScrollText,
+  Users,
+  Wifi,
+  WifiOff,
+  Zap,
+} from 'lucide-react'
 import { Suspense } from 'react'
 import { NavLink, Outlet } from 'react-router'
 
@@ -12,12 +27,17 @@ import { useSummary } from '@/lib/summary'
 import { type LiveStatus, useLive, useLiveUpdates } from '@/lib/live'
 
 const LINKS = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard, admin: false },
-  { to: '/devices', label: 'Perangkat', icon: Network, admin: false },
-  { to: '/alerts', label: 'Alert', icon: Bell, admin: false },
-  { to: '/reports', label: 'Laporan', icon: ChartNoAxesColumn, admin: false },
-  { to: '/users', label: 'Pengguna', icon: Users, admin: true },
-]
+  { to: '/', label: 'Dashboard', icon: LayoutDashboard },
+  { to: '/links', label: 'Jalur', icon: Cable },
+  { to: '/devices', label: 'Perangkat', icon: Network },
+  { to: '/optics', label: 'Redaman', icon: Zap },
+  { to: '/logs', label: 'Log', icon: ScrollText },
+  { to: '/alerts', label: 'Alert', icon: Bell },
+  { to: '/notifications', label: 'Notifikasi', icon: MessageCircle, needs: 'operate' },
+  { to: '/reports', label: 'Laporan', icon: ChartNoAxesColumn },
+  { to: '/pops', label: 'POP', icon: MapPin, needs: 'admin' },
+  { to: '/users', label: 'Pengguna', icon: Users, needs: 'admin' },
+] as const satisfies readonly { to: string; label: string; icon: LucideIcon; needs?: 'admin' | 'operate' }[]
 
 const LIVE: Record<LiveStatus, string> = {
   connecting: 'Menyambung...',
@@ -28,7 +48,7 @@ const LIVE: Record<LiveStatus, string> = {
 export function Layout() {
   useLiveUpdates(useQueryClient())
   const live = useLive((s) => s.status)
-  const { admin } = usePermissions()
+  const permissions = usePermissions()
   const user = useAuth((s) => s.user)
   const signOut = useAuth((s) => s.signOut)
   // Bila server tidak terjangkau, cookie belum dihapus, jadi jangan berpura-pura sudah keluar.
@@ -49,7 +69,7 @@ export function Layout() {
           </span>
         </div>
         <nav aria-label="Utama" className="flex gap-1 overflow-x-auto md:flex-col">
-          {LINKS.filter((link) => admin || !link.admin).map(({ to, label, icon: Icon }) => (
+          {LINKS.filter((link) => !('needs' in link) || permissions[link.needs]).map(({ to, label, icon: Icon }) => (
             <NavLink
               key={to}
               to={to}

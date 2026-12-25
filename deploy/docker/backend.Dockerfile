@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Target: api, worker.
+# Target: api, worker, collector.
 FROM rust:1.100-alpine AS build
 WORKDIR /src
 # TLS untuk koneksi keluar ke WAHA; ditautkan statis.
@@ -12,13 +12,13 @@ COPY migrations migrations
 COPY crates crates
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p nms-api -p nms-worker \
+    cargo build --release --locked -p nms-api -p nms-worker -p nms-collector \
     && mkdir /out \
-    && cp target/release/nms-api target/release/nms-worker /out/ \
+    && cp target/release/nms-api target/release/nms-worker target/release/nms-collector /out/ \
     && strip /out/*
 
-FROM alpine:3.22 AS runtime
-RUN adduser -D -H -u 10001 nms
+FROM alpine:3.25 AS runtime
+RUN apk upgrade --no-cache && adduser -D -H -u 10001 nms
 USER 10001
 
 FROM runtime AS api
@@ -35,3 +35,11 @@ ENV WORKER_HEARTBEAT_FILE=/tmp/worker.alive
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 \
     CMD find /tmp/worker.alive -mmin -1 | grep -q .
 CMD ["nms-worker"]
+
+FROM runtime AS collector
+COPY --from=build /out/nms-collector /usr/local/bin/
+ENV COLLECTOR_HEARTBEAT_FILE=/tmp/collector.alive
+EXPOSE 1162/udp 5514/udp 5514/tcp
+HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 \
+    CMD find /tmp/collector.alive -mmin -1 | grep -q .
+CMD ["nms-collector"]

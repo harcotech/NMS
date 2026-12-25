@@ -1,3 +1,4 @@
+pub mod channels;
 pub mod config;
 pub mod credentials;
 pub mod crypto;
@@ -7,5 +8,6 @@ pub mod events;
 pub mod shutdown;
 pub mod snmp;
 pub mod telemetry;
+pub mod timezone;
 
 pub use error::AppError;

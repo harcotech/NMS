@@ -22,6 +22,16 @@ pub async fn migrate(pool: &PgPool) -> Result<(), AppError> {
     MIGRATOR.run(pool).await.map_err(Into::into)
 }
 
+/// Siapkan partisi `device_logs` untuk hari-hari berikutnya dan buang yang melewati retensi.
+/// Panggil saat start dan minimal sekali sehari. Mengembalikan jumlah partisi yang dibuang.
+pub async fn maintain_device_logs(pool: &PgPool, retention_days: u16) -> Result<i32, AppError> {
+    sqlx::query_scalar("SELECT maintain_device_logs($1)")
+        .bind(i32::from(retention_days))
+        .fetch_one(pool)
+        .await
+        .map_err(Into::into)
+}
+
 /// Cek DB bisa menjawab query dalam batas waktu.
 pub async fn ping(pool: &PgPool, limit: Duration) -> Result<(), AppError> {
     tokio::time::timeout(limit, sqlx::query("SELECT 1").execute(pool))

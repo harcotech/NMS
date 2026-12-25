@@ -70,6 +70,10 @@ export interface Device {
   poll_interval_sec: number
   enabled: boolean
   status: DeviceStatus
+  pop_id: string | null
+  pop_name: string | null
+  /** `null` bila tidak sedang maintenance. */
+  maintenance_until: string | null
   sys_descr: string | null
   sys_object_id: string | null
   sys_uptime_cs: number | null
@@ -91,7 +95,47 @@ export interface DeviceInput {
   snmp_port: number
   poll_interval_sec: number
   enabled: boolean
+  pop_id?: string | null
   snmp: SnmpInput
+}
+
+export interface Pop {
+  id: string
+  name: string
+  code: string | null
+  location: string | null
+  notes: string | null
+  device_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface LinkSide {
+  pop_id: string | null
+  pop_name: string | null
+  device_id: string
+  device_name: string
+  interface_id: string
+  if_index: number
+  if_name: string | null
+  if_alias: string | null
+  oper_status: number | null
+}
+
+export interface NetworkLink {
+  id: string
+  name: string
+  a: LinkSide
+  b: LinkSide
+  status: 'up' | 'down' | 'degraded' | 'unknown'
+  notify_mode: 'both_down_only' | 'any_side_down'
+  enabled: boolean
+  down_since: string | null
+  last_state_change_at: string | null
+  /** `null` bila tidak sedang maintenance. */
+  maintenance_until: string | null
+  created_at: string
+  updated_at: string
 }
 
 export interface SnmpTestResult {
@@ -114,6 +158,14 @@ export interface Interface {
   oper_status: number | null
   is_monitored: boolean
   last_seen_at: string | null
+  is_sfp: boolean
+  last_state_change_at: string | null
+  optics: {
+    rx_power_dbm: number | null
+    tx_power_dbm: number | null
+    /** `null` bila port ini belum pernah melaporkan SFP. */
+    optical_status: OpticalStatus | null
+  }
   latest: {
     collected_at: string | null
     rx_bps: number | null
@@ -123,6 +175,110 @@ export interface Interface {
     rx_discards: number | null
     tx_discards: number | null
   }
+}
+
+export type OpticalStatus = 'ok' | 'warning' | 'critical' | 'unknown'
+
+/** Nilai `null` berarti tidak dilaporkan perangkat. */
+export interface OpticsSnapshot {
+  status: OpticalStatus
+  sfp_vendor: string | null
+  sfp_part_number: string | null
+  sfp_serial: string | null
+  wavelength_nm: number | null
+  temperature_c: number | null
+  voltage_v: number | null
+  tx_bias_ma: number | null
+  tx_power_dbm: number | null
+  rx_power_dbm: number | null
+  rx_warn_low_dbm: number | null
+  rx_crit_low_dbm: number | null
+  updated_at: string
+}
+
+export interface OpticsPoint {
+  at: string
+  rx_power_dbm: number | null
+  rx_power_dbm_min: number | null
+  tx_power_dbm: number | null
+  temperature_c: number | null
+}
+
+export type InterfaceOptics = Series<OpticsPoint> & { snapshot: OpticsSnapshot | null }
+
+export interface OpticsPort {
+  interface_id: string
+  if_index: number
+  if_name: string | null
+  if_alias: string | null
+  oper_status: number | null
+  device_id: string
+  device_name: string
+  poll_interval_sec: number
+  pop_name: string | null
+  snapshot: OpticsSnapshot
+}
+
+export interface LinkEvent {
+  id: number
+  at: string
+  status: NetworkLink['status']
+  a_state: string
+  b_state: string
+  source: string
+}
+
+export interface CursorPage<T> {
+  items: T[]
+  next_cursor: string | null
+}
+
+export interface DeviceLog {
+  id: number
+  device_id: string | null
+  device_name: string | null
+  pop_name: string | null
+  source_ip: string
+  severity: number | null
+  app_name: string | null
+  message: string
+  source_timestamp: string | null
+  received_at: string
+}
+
+export type LogPage = CursorPage<DeviceLog> & { from: string; to: string }
+
+export interface Channel {
+  id: string
+  name: string
+  provider: 'waha' | 'telegram'
+  session: string | null
+  target: string
+  has_base_url: boolean
+  has_secret: boolean
+  min_severity: Severity
+  is_fallback: boolean
+  enabled: boolean
+  /** Diatur lewat `.env`, jadi tidak bisa diubah di web. */
+  from_env: boolean
+  healthy: boolean | null
+  health_detail: string | null
+  health_checked_at: string | null
+}
+
+export type Delivery = 'pending' | 'sent' | 'failed' | 'dead'
+
+export interface OutboxMessage {
+  id: number
+  channel_id: string
+  channel_name: string
+  text: string | null
+  status: Delivery
+  attempts: number
+  last_error: string | null
+  next_retry_at: string
+  created_at: string
+  sent_at: string | null
 }
 
 export type Bucket = '1m' | '5m' | '1h' | '1d'
@@ -162,8 +318,27 @@ export interface Alert {
 }
 
 export interface Summary {
+  /** Zona waktu server, supaya jam di web sama dengan di pesan WhatsApp. */
+  timezone: string
+  pops: {
+    total: number
+    items: {
+      id: string
+      name: string
+      status: NetworkLink['status']
+      devices: number
+      devices_up: number
+      devices_down: number
+      links_down: number
+      links_degraded: number
+    }[]
+  }
+  links: { total: number; up: number; down: number; degraded: number; unknown: number; disabled: number }
+  optical_warnings: { critical: number; warning: number }
+  system: { component: string; status: string; last_heartbeat_at: string | null }[]
   devices: { total: number; up: number; down: number; unknown: number; disabled: number }
   active_alerts: Record<Severity, number>
+  notifications: { failed: number; dead: number; gateways_down: number }
   traffic: { rx_bps: number; tx_bps: number }
   top_interfaces: {
     interface_id: string
@@ -192,6 +367,17 @@ export interface AvailabilityReport {
     outages: number
     rtt_ms: number | null
   }[]
+}
+
+/** Semua halaman sebuah daftar, untuk pilihan di formulir. */
+export async function fetchAll<T>(url: string): Promise<T[]> {
+  const items: T[] = []
+  for (;;) {
+    const params = { limit: 200, offset: items.length }
+    const { data } = await api.get<Page<T>>(url, { params })
+    items.push(...data.items)
+    if (data.items.length === 0 || items.length >= data.total) return items
+  }
 }
 
 interface ErrorBody {

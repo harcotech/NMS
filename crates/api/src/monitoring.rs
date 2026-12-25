@@ -12,13 +12,79 @@ use crate::AppState;
 use crate::auth::{CurrentUser, Operator};
 use crate::error::{ApiError, ApiResult};
 use crate::extract::{ApiJson, ApiPath, ApiQuery, Page};
+use crate::optics::optical_status;
+
+#[derive(Serialize, sqlx::FromRow)]
+struct Notifications {
+    /// Sedang dicoba lagi.
+    failed: i64,
+    /// Menyerah dalam tujuh hari terakhir.
+    dead: i64,
+    gateways_down: i64,
+}
 
 #[derive(Serialize)]
 pub struct Summary {
+    /// `APP_TIMEZONE`, supaya jam di web sama dengan jam di pesan WhatsApp.
+    timezone: String,
+    pops: PopList,
+    links: LinkCounts,
+    /// Port dengan alert redaman aktif.
+    optical_warnings: OpticalCounts,
+    system: Vec<Component>,
+    notifications: Notifications,
     devices: DeviceCounts,
     active_alerts: AlertCounts,
     traffic: Traffic,
     top_interfaces: Vec<TopInterface>,
+}
+
+#[derive(Serialize)]
+struct PopList {
+    total: i64,
+    /// Yang bermasalah didahulukan, paling banyak `MAX_POPS`.
+    items: Vec<PopStatus>,
+}
+
+const MAX_POPS: i64 = 100;
+
+/// Hanya menghitung perangkat dan jalur yang pemantauannya aktif.
+#[derive(Serialize, sqlx::FromRow)]
+struct PopStatus {
+    id: Uuid,
+    name: String,
+    /// `down`: semua perangkat mati. `degraded`: sebagian mati, atau ada jalurnya yang bermasalah.
+    status: String,
+    devices: i64,
+    devices_up: i64,
+    devices_down: i64,
+    links_down: i64,
+    links_degraded: i64,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct LinkCounts {
+    total: i64,
+    up: i64,
+    down: i64,
+    degraded: i64,
+    unknown: i64,
+    disabled: i64,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct OpticalCounts {
+    critical: i64,
+    warning: i64,
+}
+
+/// Bagian NMS sendiri.
+#[derive(Serialize, sqlx::FromRow)]
+struct Component {
+    component: String,
+    status: String,
+    #[serde(with = "time::serde::rfc3339::option")]
+    last_heartbeat_at: Option<OffsetDateTime>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -111,7 +177,90 @@ pub async fn summary(_: CurrentUser, State(state): State<AppState>) -> ApiResult
     ))
     .fetch_all(&state.db)
     .await?;
+    let notifications = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM notification_outbox WHERE status = 'failed') AS failed,
+                (SELECT count(*) FROM notification_outbox
+                 WHERE status = 'dead' AND created_at > now() - interval '7 days') AS dead,
+                (SELECT count(*) FROM notification_channel_health h
+                 JOIN notification_channels c ON c.id = h.channel_id
+                 WHERE c.enabled AND NOT h.ok) AS gateways_down",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let pops = PopList {
+        total: sqlx::query_scalar("SELECT count(*) FROM pops")
+            .fetch_one(&state.db)
+            .await?,
+        items: sqlx::query_as(
+            "SELECT * FROM (
+                 SELECT p.id, p.name, d.devices, d.devices_up, d.devices_down, l.links_down,
+                        l.links_degraded,
+                        CASE WHEN d.devices > 0 AND d.devices_down = d.devices THEN 'down'
+                             WHEN d.devices_down + l.links_down + l.links_degraded > 0
+                                 THEN 'degraded'
+                             WHEN d.devices > 0 AND d.devices_up = d.devices THEN 'up'
+                             ELSE 'unknown' END AS status
+                 FROM pops p
+                 CROSS JOIN LATERAL (
+                     SELECT count(*) AS devices, count(*) FILTER (WHERE status = 'up') AS devices_up,
+                            count(*) FILTER (WHERE status = 'down') AS devices_down
+                     FROM devices WHERE pop_id = p.id AND enabled
+                 ) d
+                 CROSS JOIN LATERAL (
+                     SELECT count(*) FILTER (WHERE status = 'down') AS links_down,
+                            count(*) FILTER (WHERE status = 'degraded') AS links_degraded
+                     FROM network_links
+                     WHERE enabled
+                       AND (a_device_id IN (SELECT id FROM devices WHERE pop_id = p.id)
+                            OR b_device_id IN (SELECT id FROM devices WHERE pop_id = p.id))
+                 ) l
+             ) s
+             ORDER BY array_position(ARRAY['down', 'degraded', 'unknown', 'up'], status),
+                      lower(name)
+             LIMIT $1",
+        )
+        .bind(MAX_POPS)
+        .fetch_all(&state.db)
+        .await?,
+    };
+    let links = sqlx::query_as(
+        "SELECT count(*) AS total,
+                count(*) FILTER (WHERE enabled AND status = 'up') AS up,
+                count(*) FILTER (WHERE enabled AND status = 'down') AS down,
+                count(*) FILTER (WHERE enabled AND status = 'degraded') AS degraded,
+                count(*) FILTER (WHERE enabled AND status = 'unknown') AS unknown,
+                count(*) FILTER (WHERE NOT enabled) AS disabled
+         FROM network_links",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let optical_warnings = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE severity = 'critical') AS critical,
+                count(*) FILTER (WHERE severity = 'warning') AS warning
+         FROM alerts WHERE status IN ('open', 'acknowledged') AND rule_type = 'optical_power'",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    // Worker selalu harus ada. Collector opsional, jadi baru muncul setelah pernah berjalan.
+    let system = sqlx::query_as(
+        "SELECT c.component, h.last_heartbeat_at,
+                CASE WHEN h.last_heartbeat_at > now() - interval '1 minute' THEN h.status
+                     ELSE 'down' END AS status
+         FROM (SELECT 'worker' AS component
+               UNION SELECT component FROM system_heartbeats
+               WHERE last_heartbeat_at > now() - interval '7 days') c
+         LEFT JOIN system_heartbeats h ON h.component = c.component
+         ORDER BY c.component",
+    )
+    .fetch_all(&state.db)
+    .await?;
     Ok(Json(Summary {
+        timezone: state.timezone.name().to_owned(),
+        pops,
+        links,
+        optical_warnings,
+        system,
+        notifications,
         devices,
         active_alerts,
         traffic: Traffic { rx_bps, tx_bps },
@@ -132,10 +281,25 @@ pub struct Interface {
     admin_status: Option<i16>,
     oper_status: Option<i16>,
     is_monitored: bool,
+    is_sfp: bool,
     #[serde(with = "time::serde::rfc3339::option")]
     last_seen_at: Option<OffsetDateTime>,
+    /// Terakhir kali status port berubah.
+    #[serde(with = "time::serde::rfc3339::option")]
+    last_state_change_at: Option<OffsetDateTime>,
+    #[sqlx(flatten)]
+    optics: PortOptics,
     #[sqlx(flatten)]
     latest: Latest,
+}
+
+/// Rinciannya di `/interfaces/{id}/optics`.
+#[derive(Serialize, sqlx::FromRow)]
+struct PortOptics {
+    rx_power_dbm: Option<f32>,
+    tx_power_dbm: Option<f32>,
+    /// `null` bila port ini belum pernah melaporkan SFP.
+    optical_status: Option<String>,
 }
 
 /// Sampel terakhir; kosong bila belum pernah diambil.
@@ -163,8 +327,13 @@ macro_rules! select_interface {
             "SELECT i.id, i.device_id, i.if_index, i.if_name, i.if_descr, i.if_alias,
                     i.mac_address::text AS mac_address, i.speed_bps, i.admin_status,
                     i.oper_status, i.is_monitored, i.last_seen_at, m.collected_at, m.rx_bps,
-                    m.tx_bps, m.rx_errors, m.tx_errors, m.rx_discards, m.tx_discards
+                    m.tx_bps, m.rx_errors, m.tx_errors, m.rx_discards, m.tx_discards,
+                    i.is_sfp, i.last_state_change_at, o.rx_power_dbm, o.tx_power_dbm,
+                    CASE WHEN o.interface_id IS NOT NULL THEN ",
+            optical_status!(),
+            " END AS optical_status
              FROM interfaces i
+             LEFT JOIN interface_optics o ON o.interface_id = i.id
              LEFT JOIN LATERAL (
                  SELECT * FROM interface_metrics WHERE interface_id = i.id
                  ORDER BY collected_at DESC LIMIT 1
@@ -276,7 +445,7 @@ pub struct RangeQuery {
     bucket: Option<Bucket>,
 }
 
-struct Range {
+pub struct Range {
     from: OffsetDateTime,
     to: OffsetDateTime,
     bucket: Bucket,
@@ -349,7 +518,7 @@ pub struct InterfacePoint {
     up_percent: Option<f64>,
 }
 
-async fn series<T>(
+pub async fn series<T>(
     db: &PgPool,
     query: &'static str,
     id: Uuid,

@@ -2,19 +2,23 @@ import { useQuery } from '@tanstack/react-query'
 import {
   Activity,
   BellRing,
+  Cable,
   CircleCheck,
   type LucideIcon,
+  MessageCircleWarning,
   Network,
   Plus,
   ServerCrash,
   Server,
+  Zap,
 } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
 
+import { LinkBoard, PopStatus, SystemStatus, Ticker } from '@/components/noc'
 import { DeviceDialog } from '@/components/device-dialog'
 import { EmptyState, QueryView } from '@/components/states'
-import { SeverityBadge } from '@/components/status'
+import { BAD, SeverityBadge } from '@/components/status'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -45,49 +49,85 @@ export function DashboardPage() {
       <QueryView query={summary}>
         {(data) => (
           <>
+            <WorkerTrouble system={data.system} />
+            <NotificationTrouble data={data.notifications} />
             <Kpis data={data} />
             {data.devices.total === 0 ? (
               <FirstDevice />
             ) : (
-              <div className="grid items-start gap-5 lg:grid-cols-3">
-                <div className="min-w-0 lg:col-span-2">
-                  <TopInterfaces rows={data.top_interfaces} />
+              <>
+                <LinkBoard />
+                <div className="grid items-start gap-5 lg:grid-cols-3">
+                  <PopStatus pops={data.pops} />
+                  <SystemStatus data={data} />
+                  <DeviceStatus devices={data.devices} />
                 </div>
-                <DeviceStatus devices={data.devices} />
-              </div>
+                <TopInterfaces rows={data.top_interfaces} />
+              </>
             )}
           </>
         )}
       </QueryView>
-      <Card>
-        <CardHeader>
-          <CardTitle>
-            <h2>Alert aktif terbaru</h2>
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <QueryView query={alerts}>
-            {({ items }) =>
-              items.length === 0 ? (
-                <EmptyState icon={CircleCheck} title="Tidak ada alert aktif" />
-              ) : (
-                <ul className="divide-y text-sm">
-                  {items.map((alert) => (
-                    <li key={alert.id} className="flex flex-wrap items-center gap-2 py-2">
-                      <SeverityBadge severity={alert.severity} />
-                      <Link to={`/devices/${alert.device_id}`} className="hover:underline">
-                        {alert.message}
-                      </Link>
-                      <span className="ml-auto text-muted-foreground">{ago(alert.triggered_at)}</span>
-                    </li>
-                  ))}
-                </ul>
-              )
-            }
-          </QueryView>
-        </CardContent>
-      </Card>
+      <div className="grid items-start gap-5 lg:grid-cols-2">
+        <Ticker />
+        <Card>
+          <CardHeader>
+            <CardTitle>
+              <h2>Alert aktif terbaru</h2>
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <QueryView query={alerts}>
+              {({ items }) =>
+                items.length === 0 ? (
+                  <EmptyState icon={CircleCheck} title="Tidak ada alert aktif" />
+                ) : (
+                  <ul className="divide-y text-sm">
+                    {items.map((alert) => (
+                      <li key={alert.id} className="flex flex-wrap items-center gap-2 py-2">
+                        <SeverityBadge severity={alert.severity} />
+                        <Link to={`/devices/${alert.device_id}`} className="hover:underline">
+                          {alert.message}
+                        </Link>
+                        <span className="ml-auto text-muted-foreground">{ago(alert.triggered_at)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )
+              }
+            </QueryView>
+          </CardContent>
+        </Card>
+      </div>
     </>
+  )
+}
+
+/** Tanpa ini, gangguan bisa terjadi tanpa ada pesan yang sampai ke grup. */
+function NotificationTrouble({ data }: { data: Summary['notifications'] }) {
+  const parts = [
+    data.gateways_down > 0 && `${number(data.gateways_down)} gateway tidak siap`,
+    data.failed > 0 && `${number(data.failed)} pesan menunggu dikirim ulang`,
+    data.dead > 0 && `${number(data.dead)} pesan tidak terkirim`,
+  ].filter(Boolean)
+  if (parts.length === 0) return null
+  return (
+    <p role="alert" className={`flex items-center gap-2 rounded-xl border p-3 text-sm ${BAD}`}>
+      <MessageCircleWarning className="size-4 shrink-0" aria-hidden />
+      Notifikasi WhatsApp/Telegram bermasalah: {parts.join(', ')}.
+    </p>
+  )
+}
+
+/** Tanpa worker, tidak ada polling: semua status di halaman berhenti berubah. */
+function WorkerTrouble({ system }: { system: Summary['system'] }) {
+  const worker = system.find((part) => part.component === 'worker')
+  if (!worker || worker.status === 'ok') return null
+  return (
+    <p role="alert" className={`flex items-center gap-2 rounded-xl border p-3 text-sm ${BAD}`}>
+      <ServerCrash className="size-4 shrink-0" aria-hidden />
+      Pemantau (worker) tidak berjalan, jadi status di halaman ini bisa sudah usang.
+    </p>
   )
 }
 
@@ -160,13 +200,27 @@ const TONE = {
 }
 
 function Kpis({ data }: { data: Summary }) {
-  const { devices, active_alerts: alerts, traffic } = data
+  const { devices, links, optical_warnings: optics, active_alerts: alerts, traffic } = data
   const other = [
     devices.unknown > 0 && `${devices.unknown} belum diketahui`,
     devices.disabled > 0 && `${devices.disabled} nonaktif`,
   ].filter(Boolean)
   return (
-    <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+    <dl className="grid grid-cols-2 gap-3 lg:grid-cols-3">
+      <Kpi
+        icon={Cable}
+        tone={links.down + links.degraded > 0 ? 'bad' : links.up > 0 ? 'good' : 'neutral'}
+        label="Jalur up"
+        value={`${links.up} / ${links.total}`}
+        note={`${links.down} down, ${links.degraded} satu sisi down`}
+      />
+      <Kpi
+        icon={Zap}
+        tone={optics.critical > 0 ? 'bad' : 'neutral'}
+        label="Peringatan redaman"
+        value={number(optics.critical + optics.warning)}
+        note={`${optics.critical} kritis, ${optics.warning} peringatan`}
+      />
       <Kpi
         icon={Server}
         tone={devices.up > 0 ? 'good' : 'neutral'}

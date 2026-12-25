@@ -1,13 +1,21 @@
 mod alerts;
 pub mod auth;
 mod credentials;
+mod cursor;
 mod devices;
 pub mod error;
 mod extract;
+mod feed;
 mod health;
 pub mod limit;
+mod links;
+pub mod logs;
+mod maintenance;
 mod monitoring;
+mod notifications;
+mod optics;
 pub mod password;
+mod pops;
 mod reports;
 pub mod users;
 pub mod ws;
@@ -21,6 +29,7 @@ use axum::middleware::from_fn_with_state;
 use axum::routing::{get, patch, post};
 use nms_shared::AppError;
 use nms_shared::crypto::SecretCipher;
+use nms_shared::timezone::AppTimezone;
 use sqlx::PgPool;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -41,6 +50,7 @@ pub struct AppState {
     pub passwords: Passwords,
     pub hub: Arc<Hub>,
     pub limits: Arc<Limits>,
+    pub timezone: AppTimezone,
 }
 
 /// Route baru yang butuh login harus masuk ke `private`.
@@ -56,6 +66,31 @@ pub fn router(state: AppState, cors: CorsLayer) -> Router {
                 .patch(devices::update)
                 .delete(devices::delete),
         )
+        .route(
+            "/devices/{id}/maintenance",
+            post(maintenance::start_device).delete(maintenance::stop_device),
+        )
+        .route("/pops", get(pops::list).post(pops::create))
+        .route(
+            "/pops/{id}",
+            get(pops::get).patch(pops::update).delete(pops::delete),
+        )
+        .route("/links", get(links::list).post(links::create))
+        .route(
+            "/links/{id}",
+            get(links::get).patch(links::update).delete(links::delete),
+        )
+        .route(
+            "/links/{id}/maintenance",
+            post(maintenance::start_link).delete(maintenance::stop_link),
+        )
+        .route("/links/{id}/events", get(links::events))
+        .route("/logs", get(logs::list))
+        .route("/optics", get(optics::list))
+        .route(
+            "/interfaces/{id}/optics",
+            get(optics::get).patch(optics::set_limits),
+        )
         .route("/devices/{id}/interfaces", get(monitoring::interfaces))
         .route("/devices/{id}/metrics", get(monitoring::device_metrics))
         .route("/interfaces/{id}", patch(monitoring::set_monitored))
@@ -68,6 +103,20 @@ pub fn router(state: AppState, cors: CorsLayer) -> Router {
         .route("/alerts", get(alerts::list))
         .route("/alerts/{id}/acknowledge", post(alerts::acknowledge))
         .route("/alerts/{id}/resolve", post(alerts::resolve))
+        .route(
+            "/notifications/channels",
+            get(notifications::list).post(notifications::create),
+        )
+        .route(
+            "/notifications/channels/{id}",
+            patch(notifications::update).delete(notifications::delete),
+        )
+        .route("/notifications/test", post(notifications::test))
+        .route("/notifications/outbox", get(notifications::history))
+        .route(
+            "/notifications/outbox/{id}/retry",
+            post(notifications::retry),
+        )
         .route("/auth/ws-ticket", post(ws::ticket))
         .route("/devices/{id}/test-snmp", post(devices::test_snmp))
         .route_layer(from_fn_with_state(state.clone(), auth::require_login));

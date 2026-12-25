@@ -6,11 +6,14 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
+use ipnet::IpNet;
 use secrecy::{ExposeSecret, SecretString};
 use sqlx::postgres::PgConnectOptions;
 
 use crate::AppError;
+use crate::channels;
 use crate::crypto::SecretCipher;
+use crate::timezone::AppTimezone;
 
 /// Baca `.env` bila ada. Variabel yang sudah diset di environment tetap menang.
 pub fn load_dotenv() -> Result<(), AppError> {
@@ -25,10 +28,11 @@ pub fn load_dotenv() -> Result<(), AppError> {
     }
 }
 
-/// Dipakai API dan worker.
+/// Dipakai semua proses.
 pub struct CommonConfig {
     pub database: DatabaseConfig,
     pub cipher: SecretCipher,
+    pub timezone: AppTimezone,
 }
 
 pub struct DatabaseConfig {
@@ -60,8 +64,67 @@ pub struct WorkerConfig {
     pub retention_days: u16,
     /// Disentuh setiap kali daftar perangkat berhasil dimuat, untuk healthcheck container.
     pub heartbeat: Option<PathBuf>,
-    /// Kosong berarti notifikasi WhatsApp dimatikan.
+    pub notify: NotifyConfig,
+}
+
+/// Penerima SNMP trap dan syslog.
+pub struct CollectorConfig {
+    pub common: CommonConfig,
+    pub trap_bind: SocketAddr,
+    pub syslog_udp_bind: SocketAddr,
+    pub syslog_tcp_bind: SocketAddr,
+    /// Pengirim di luar jaringan ini diabaikan. Tidak pernah kosong.
+    pub allowed: Vec<IpNet>,
+    /// Batas log per perangkat per detik.
+    pub max_logs_per_device: u32,
+    pub retention_days: u16,
+    /// Disentuh setiap kali heartbeat tersimpan, untuk healthcheck container.
+    pub heartbeat: Option<PathBuf>,
+}
+
+impl CollectorConfig {
+    pub fn load() -> Result<Self, AppError> {
+        Self::read(&from_env)
+    }
+
+    fn read(get: Lookup) -> Result<Self, AppError> {
+        let any = |port| SocketAddr::from(([0, 0, 0, 0], port));
+        let allowed = required(get, "COLLECTOR_ALLOWED_CIDRS")?
+            .split(',')
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(|c| {
+                c.parse().map_err(|_| AppError::Config {
+                    name: "COLLECTOR_ALLOWED_CIDRS",
+                    reason: format!("'{c}' harus seperti 192.168.10.0/24"),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if allowed.is_empty() {
+            return Err(AppError::Config {
+                name: "COLLECTOR_ALLOWED_CIDRS",
+                reason: "wajib diisi".into(),
+            });
+        }
+        Ok(Self {
+            common: CommonConfig::read(get)?,
+            trap_bind: or_default(get, "COLLECTOR_TRAP_BIND", any(1162))?,
+            syslog_udp_bind: or_default(get, "COLLECTOR_SYSLOG_UDP_BIND", any(5514))?,
+            syslog_tcp_bind: or_default(get, "COLLECTOR_SYSLOG_TCP_BIND", any(5514))?,
+            allowed,
+            max_logs_per_device: at_least_one(get, "COLLECTOR_MAX_LOGS_PER_DEVICE", 200)?,
+            retention_days: at_least_one(get, "SYSLOG_RETENTION_DAYS", 14)?,
+            heartbeat: get("COLLECTOR_HEARTBEAT_FILE")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+        })
+    }
+}
+
+/// Kanal notifikasi yang diatur lewat `.env`.
+pub struct NotifyConfig {
     pub waha: Option<WahaConfig>,
+    pub telegram: Option<TelegramConfig>,
 }
 
 /// Server WAHA untuk notifikasi WhatsApp.
@@ -70,96 +133,116 @@ pub struct WahaConfig {
     pub api_key: Option<SecretString>,
     pub session: String,
     pub chat_ids: Vec<String>,
-    pub severities: &'static [&'static str],
+    pub min_severity: &'static str,
+}
+
+/// Cadangan bila WhatsApp gagal, atau kanal utama bila WhatsApp tidak diatur.
+pub struct TelegramConfig {
+    pub token: SecretString,
+    pub chat_id: String,
+}
+
+impl NotifyConfig {
+    pub fn read(get: Lookup) -> Result<Self, AppError> {
+        Ok(Self {
+            waha: WahaConfig::read(get)?,
+            telegram: TelegramConfig::read(get)?,
+        })
+    }
+}
+
+/// Nilai pertama yang terisi.
+fn filled(get: Lookup, names: &[&'static str]) -> Option<String> {
+    names
+        .iter()
+        .filter_map(|name| get(name))
+        .map(|v| v.trim().to_owned())
+        .find(|v| !v.is_empty())
 }
 
 impl WahaConfig {
-    pub fn load() -> Result<Option<Self>, AppError> {
-        Self::read(&from_env)
-    }
-
+    /// Nama `WAHA_*` dari versi sebelumnya masih dibaca.
     fn read(get: Lookup) -> Result<Option<Self>, AppError> {
-        let filled = |name| {
-            get(name)
-                .map(|v| v.trim().to_owned())
-                .filter(|v| !v.is_empty())
-        };
-        let Some(url) = filled("WAHA_URL") else {
+        let invalid = |name, reason: String| Err(AppError::Config { name, reason });
+        let Some(url) = filled(get, &["WA_BASE_URL", "WAHA_URL"]) else {
             return Ok(None);
         };
-        let chat_ids = required(get, "WAHA_CHAT_IDS")?
-            .split(',')
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-            .map(chat_id)
-            .collect::<Result<_, _>>()?;
-        let severities: &[&str] = match filled("WAHA_MIN_SEVERITY").as_deref() {
-            None | Some("critical") => &["critical"],
-            Some("warning") => &["critical", "warning"],
-            Some("info") => &["critical", "warning", "info"],
+        if !channels::is_base_url(&url) {
+            let reason = "harus berupa http://... atau https://...".into();
+            return invalid("WA_BASE_URL", reason);
+        }
+        if filled(get, &["WA_PROVIDER"]).is_some_and(|p| p != "waha") {
+            return invalid("WA_PROVIDER", "baru mendukung waha".into());
+        }
+        let mut chat_ids = Vec::new();
+        let targets = filled(get, &["WA_GROUP_ID", "WAHA_CHAT_IDS"]).unwrap_or_default();
+        for raw in targets.split(',').map(str::trim).filter(|c| !c.is_empty()) {
+            let Some(target) = channels::whatsapp_target(raw) else {
+                let reason = format!("'{raw}' harus seperti 1234567890@g.us atau 6281234567890");
+                return invalid("WA_GROUP_ID", reason);
+            };
+            if !chat_ids.contains(&target) {
+                chat_ids.push(target);
+            }
+        }
+        if chat_ids.is_empty() {
+            return invalid("WA_GROUP_ID", "wajib diisi".into());
+        }
+        let session =
+            filled(get, &["WA_SESSION", "WAHA_SESSION"]).unwrap_or_else(|| "default".into());
+        if !channels::is_session(&session) {
+            return invalid("WA_SESSION", "hanya huruf, angka, _ dan -".into());
+        }
+        let severity = filled(get, &["WA_MIN_SEVERITY", "WAHA_MIN_SEVERITY"]);
+        let min_severity = match severity.as_deref() {
+            None | Some("critical") => "critical",
+            Some("warning") => "warning",
+            Some("info") => "info",
             Some(_) => {
-                return Err(AppError::Config {
-                    name: "WAHA_MIN_SEVERITY",
-                    reason: "harus critical, warning, atau info".into(),
-                });
+                let reason = "harus critical, warning, atau info".into();
+                return invalid("WA_MIN_SEVERITY", reason);
             }
         };
         Ok(Some(Self {
             url,
-            api_key: filled("WAHA_API_KEY").map(Into::into),
-            session: filled("WAHA_SESSION").unwrap_or_else(|| "default".into()),
+            api_key: filled(get, &["WA_API_KEY", "WAHA_API_KEY"]).map(Into::into),
+            session,
             chat_ids,
-            severities,
+            min_severity,
         }))
     }
 }
 
-/// Terima ID chat WAHA, atau nomor telepon dengan kode negara.
-fn chat_id(raw: &str) -> Result<String, AppError> {
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || b == b'-');
-    let valid = match raw.split_once('@') {
-        Some((id, "c.us" | "g.us" | "lid")) => digits(id),
-        Some(_) => false,
-        None => digits(raw) && !raw.starts_with('0') && !raw.contains('-'),
-    };
-    if !valid {
-        return Err(AppError::Config {
-            name: "WAHA_CHAT_IDS",
-            reason: format!("'{raw}' harus seperti 6281234567890 atau 1234567890@g.us"),
-        });
+impl TelegramConfig {
+    fn read(get: Lookup) -> Result<Option<Self>, AppError> {
+        let invalid = |name, reason: &str| AppError::Config {
+            name,
+            reason: reason.into(),
+        };
+        let Some(token) = filled(get, &["TELEGRAM_BOT_TOKEN"]).map(SecretString::from) else {
+            return Ok(None);
+        };
+        if !channels::is_telegram_token(&token) {
+            return Err(invalid("TELEGRAM_BOT_TOKEN", "bukan token bot yang sah"));
+        }
+        let chat_id = filled(get, &["TELEGRAM_CHAT_ID"])
+            .filter(|id| channels::is_telegram_target(id))
+            .ok_or_else(|| invalid("TELEGRAM_CHAT_ID", "harus berupa ID chat atau @nama_kanal"))?;
+        Ok(Some(Self { token, chat_id }))
     }
-    Ok(if raw.contains('@') {
-        raw.to_owned()
-    } else {
-        format!("{raw}@c.us")
-    })
 }
 
 impl WorkerConfig {
     pub fn load() -> Result<Self, AppError> {
         let get = &from_env;
-        let max_concurrency = or_default(get, "SNMP_MAX_CONCURRENCY", 50)?;
-        if max_concurrency == 0 {
-            return Err(AppError::Config {
-                name: "SNMP_MAX_CONCURRENCY",
-                reason: "minimal 1".into(),
-            });
-        }
-        let retention_days = or_default(get, "METRICS_RETENTION_DAYS", 30)?;
-        if retention_days == 0 {
-            return Err(AppError::Config {
-                name: "METRICS_RETENTION_DAYS",
-                reason: "minimal 1".into(),
-            });
-        }
         Ok(Self {
-            retention_days,
-            waha: WahaConfig::read(get)?,
+            retention_days: at_least_one(get, "METRICS_RETENTION_DAYS", 30)?,
+            notify: NotifyConfig::read(get)?,
             heartbeat: get("WORKER_HEARTBEAT_FILE")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
             common: CommonConfig::read(get)?,
-            max_concurrency,
+            max_concurrency: at_least_one(get, "SNMP_MAX_CONCURRENCY", 50)?,
             snmp: crate::snmp::Policy {
                 timeout: Duration::from_millis(or_default(get, "SNMP_TIMEOUT_MS", 3000)?),
                 retries: or_default(get, "SNMP_MAX_RETRIES", 2)?,
@@ -215,6 +298,13 @@ impl CommonConfig {
         Ok(Self {
             database: DatabaseConfig::read(get)?,
             cipher: SecretCipher::from_base64(&key)?,
+            timezone: AppTimezone::parse(
+                get("APP_TIMEZONE")
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or("Asia/Jakarta"),
+            )?,
         })
     }
 }
@@ -290,6 +380,22 @@ where
     }
 }
 
+/// Bilangan bulat yang tidak boleh nol.
+fn at_least_one<T>(get: Lookup, name: &'static str, default: T) -> Result<T, AppError>
+where
+    T: FromStr + Default + PartialEq,
+    T::Err: Display,
+{
+    let value = or_default(get, name, default)?;
+    if value == T::default() {
+        return Err(AppError::Config {
+            name,
+            reason: "minimal 1".into(),
+        });
+    }
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,22 +428,67 @@ mod tests {
     }
 
     #[test]
-    fn waha_is_optional_but_must_be_complete() -> Result<(), AppError> {
-        let read = |url: &str, chats: &str| {
-            WahaConfig::read(&|name| match name {
-                "WAHA_URL" => Some(url.to_owned()),
-                "WAHA_CHAT_IDS" => Some(chats.to_owned()),
-                _ => None,
+    fn notification_channels_are_optional_but_must_be_complete() -> Result<(), AppError> {
+        let read = |values: &[(&str, &str)]| {
+            NotifyConfig::read(&|name| {
+                let found = values.iter().find(|(key, _)| *key == name);
+                found.map(|(_, value)| (*value).to_owned())
             })
         };
-        assert!(read("", "")?.is_none());
-        assert!(read("http://waha:3000", "").is_err());
-        assert!(read("http://waha:3000", "0812345").is_err());
-        let config = read("http://waha:3000", "6281234, 12-34@g.us")?;
-        let config = config.ok_or(AppError::Inconsistent("kosong"))?;
-        assert_eq!(config.chat_ids, ["6281234@c.us", "12-34@g.us"]);
-        assert_eq!(config.severities, ["critical"]);
+        let empty = read(&[("WA_PROVIDER", "waha"), ("WA_BASE_URL", "")])?;
+        assert!(empty.waha.is_none() && empty.telegram.is_none());
+        let url = ("WAHA_URL", "http://waha:3000");
+        assert!(read(&[url]).is_err());
+        assert!(read(&[url, ("WAHA_CHAT_IDS", "0812345")]).is_err());
+        assert!(read(&[url, ("WA_GROUP_ID", "1@g.us"), ("WA_PROVIDER", "fonnte")]).is_err());
+        assert!(read(&[("TELEGRAM_BOT_TOKEN", "1:a")]).is_err());
+        let old = read(&[url, ("WAHA_CHAT_IDS", "6281234, 12-34@g.us")])?;
+        let old = old.waha.ok_or(AppError::Inconsistent("kosong"))?;
+        assert_eq!(old.chat_ids, ["6281234@c.us", "12-34@g.us"]);
+        assert_eq!(old.min_severity, "critical");
+        // Nama baru menang.
+        let new = [
+            url,
+            ("WA_BASE_URL", "http://baru:3000"),
+            ("WA_GROUP_ID", "1@g.us"),
+        ];
+        let new = read(&new)?.waha.ok_or(AppError::Inconsistent("kosong"))?;
+        assert_eq!(new.url, "http://baru:3000");
         Ok(())
+    }
+
+    #[test]
+    fn collector_requires_allowed_networks() -> Result<(), AppError> {
+        let read = |cidrs: &str, limit: &str| {
+            CollectorConfig::read(&|name| {
+                let value = match name {
+                    "DATABASE_URL" => URL,
+                    "SNMP_CRYPTO_KEY" => KEY,
+                    "COLLECTOR_ALLOWED_CIDRS" => cidrs,
+                    "COLLECTOR_MAX_LOGS_PER_DEVICE" => limit,
+                    _ => return None,
+                };
+                Some(value.to_owned())
+            })
+        };
+        let config = read("192.168.10.0/24, 10.99.10.2/32", "")?;
+        assert_eq!(config.allowed.len(), 2);
+        assert_eq!(config.trap_bind.port(), 1162);
+        assert_eq!(config.syslog_udp_bind.port(), 5514);
+        assert_eq!(config.retention_days, 14);
+        for cidrs in ["", " , ", "192.168.10.1", "bukan/24"] {
+            assert!(read(cidrs, "").is_err(), "{cidrs}");
+        }
+        assert!(read("10.0.0.0/8", "0").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn timezone_defaults_to_jakarta_and_rejects_typos() {
+        let base = [("DATABASE_URL", URL), ("SNMP_CRYPTO_KEY", KEY), JWT];
+        assert!(read(&base).is_ok());
+        let typo = [base[0], base[1], base[2], ("APP_TIMEZONE", "Asia/Jakartaa")];
+        assert!(error(&typo).contains("APP_TIMEZONE"));
     }
 
     #[test]

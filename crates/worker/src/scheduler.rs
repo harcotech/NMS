@@ -59,6 +59,9 @@ pub async fn run(
                 Ok((targets, fresh)) => {
                     rules = Arc::new(fresh);
                     merge(&mut slots, targets);
+                    if let Err(error) = beat(&poller.db, slots.len(), running.len()).await {
+                        tracing::error!(%error, "tanda hidup gagal disimpan");
+                    }
                     if let Some(path) = &heartbeat
                         && let Err(error) = tokio::fs::write(path, []).await
                     {
@@ -86,6 +89,21 @@ pub async fn run(
     if timeout(SHUTDOWN_GRACE, drain).await.is_err() {
         tracing::warn!("polling yang belum selesai dibatalkan");
     }
+}
+
+/// Untuk status sistem di dashboard; file `heartbeat` hanya untuk healthcheck container.
+async fn beat(db: &sqlx::PgPool, devices: usize, polling: usize) -> Result<(), sqlx::Error> {
+    let details = serde_json::json!({"devices": devices, "polling": polling});
+    sqlx::query(
+        "INSERT INTO system_heartbeats (component, status, details_json)
+         VALUES ('worker', 'ok', $1::jsonb)
+         ON CONFLICT (component) DO UPDATE SET status = excluded.status,
+             last_heartbeat_at = now(), details_json = excluded.details_json",
+    )
+    .bind(details.to_string())
+    .execute(db)
+    .await
+    .map(drop)
 }
 
 fn start_due(
@@ -147,15 +165,7 @@ fn merge(slots: &mut HashMap<Uuid, Slot>, targets: Vec<Target>) {
 
 async fn load(db: &PgPool) -> Result<(Vec<Target>, Rules), AppError> {
     release_disabled(db).await?;
-    let targets = sqlx::query_as(
-        "SELECT d.id, d.name, d.poll_interval_sec, d.hostname_or_ip, d.snmp_port,
-                c.updated_at AS credentials_updated_at
-         FROM devices d JOIN device_snmp_credentials c ON c.device_id = d.id
-         WHERE d.enabled",
-    )
-    .fetch_all(db)
-    .await?;
-    Ok((targets, Rules::load(db).await?))
+    Ok((Target::all(db).await?, Rules::load(db).await?))
 }
 
 /// Perangkat yang dimatikan tidak dipoll lagi, jadi status dan alert-nya tidak boleh menggantung.

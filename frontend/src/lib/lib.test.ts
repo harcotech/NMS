@@ -1,12 +1,13 @@
 import { AxiosError, AxiosHeaders, type InternalAxiosRequestConfig } from 'axios'
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { api, type Device, type InterfacePoint, refresh, type Session } from '@/lib/api'
+import { api, type Device, type InterfacePoint, refresh, type Session, type LinkEvent, type NetworkLink } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { toCsv } from '@/lib/csv'
 import { createPayload, initialForm, updatePayload } from '@/lib/device-form'
-import { bps, uptime } from '@/lib/format'
-import { affected } from '@/lib/live'
+import { bps, dateTime, dbm, duration, setTimeZone, stamp, uptime } from '@/lib/format'
+import { withDuration, worstFirst } from '@/lib/links'
+import { affected, parseEvent } from '@/lib/live'
 import { chartPoints, isolated } from '@/lib/series'
 
 const session = (token: string): Session => ({
@@ -73,6 +74,9 @@ describe('form perangkat', () => {
     poll_interval_sec: 60,
     enabled: true,
     status: 'up',
+    pop_id: null,
+    pop_name: null,
+    maintenance_until: null,
     sys_descr: null,
     sys_object_id: null,
     sys_uptime_cs: null,
@@ -131,13 +135,14 @@ it('garis grafik terputus saat sampel hilang', () => {
     discards: 0,
     up_percent: 100,
   })
+  const bpsOf = (p: InterfacePoint) => ({ rx: p.rx_bps, tx: p.tx_bps })
   const series = { from: '', to: '', bucket: '1m' as const }
   // Jarak dua menit wajar untuk polling 60 detik; sepuluh menit tidak.
   const points = [point(0, 1), point(2, 2), point(12, 3)]
-  expect(chartPoints({ ...series, points }, 60).map((p) => p.rx)).toEqual([1, 2, null, 3])
-  const gapped = chartPoints({ ...series, points }, 60)
+  expect(chartPoints({ ...series, points }, 60, bpsOf).map((p) => p.rx)).toEqual([1, 2, null, 3])
+  const gapped = chartPoints({ ...series, points }, 60, bpsOf)
   expect(gapped.map((_, i) => isolated(gapped, i, 'rx'))).toEqual([false, false, false, true])
-  expect(chartPoints({ ...series, points }, 300).map((p) => p.rx)).toEqual([1, 2, 3])
+  expect(chartPoints({ ...series, points }, 300, bpsOf).map((p) => p.rx)).toEqual([1, 2, 3])
 })
 
 it('format angka', () => {
@@ -145,14 +150,60 @@ it('format angka', () => {
   expect(bps(0)).toBe('0 bps')
   expect(bps(1_500_000)).toBe('1,5 Mbps')
   expect(bps(999_999_999)).toBe('1.000 Mbps')
+  expect(stamp('2026-12-25T03:15:42Z')).toBe('25 Des 10:15:42 WIB')
+  expect(dateTime('2026-12-24T17:05:00Z')).toBe('25 Des 2026 00:05')
+  setTimeZone('Asia/Jayapura')
+  expect(stamp('2026-12-25T03:15:42Z')).toBe('25 Des 12:15:42 WIT')
+  setTimeZone('Asia/Jakarta')
+  expect([0, 61_000, 7_200_000, 90_061_000].map(duration)).toEqual([
+    '0 detik',
+    '1 menit 1 detik',
+    '2 jam',
+    '1 hari 1 jam',
+  ])
+  expect(dbm(-21.54)).toBe('-21,5 dBm')
   expect(uptime(9_006_000)).toBe('1 hari 1 jam 1 menit')
 })
 
 it('event hanya memuat ulang data terkait', () => {
   expect(affected({ type: 'metrics', device_id: 'x' })).toEqual([['summary'], ['device', 'x']])
   expect(affected({ type: 'resync' })).toEqual([[]])
+  expect(affected({ type: 'link_status', link_id: 'x', status: 'down' })).toEqual([['summary'], ['links']])
+  expect(affected({ type: 'notifications' })).toEqual([['summary'], ['notifications']])
+  expect(affected({ type: 'logs' })).toEqual([['logs']])
+  expect(affected(JSON.parse('{"type":"jenis_baru"}'))).toEqual([])
 })
 
 it('CSV menetralkan rumus dan mengapit koma', () => {
   expect(toCsv([['a,"b"', '=1+1', -5, null]])).toBe('"a,""b""",\'=1+1,-5,\r\n')
+})
+
+it('pesan WebSocket yang rusak tidak menghentikan pembaruan', () => {
+  expect(parseEvent('{"type":"logs"}')).toEqual({ type: 'logs' })
+  for (const bad of ['', 'bukan json', 'null', '[]']) {
+    expect(parseEvent(bad)).toEqual({ type: 'resync' })
+  }
+})
+
+it('riwayat jalur menghitung lama tiap status', () => {
+  const event = (id: number, second: number): LinkEvent => ({
+    id,
+    at: new Date(second * 1000).toISOString(),
+    status: 'up',
+    a_state: 'up',
+    b_state: 'up',
+    source: 'trap',
+  })
+  const rows = withDuration([event(2, 60), event(1, 10)], 100_000)
+  expect(rows.map((r) => [r.id, r.ms, r.ongoing])).toEqual([
+    [2, 40_000, true],
+    [1, 50_000, false],
+  ])
+})
+
+it('jalur bermasalah tampil lebih dulu', () => {
+  const link = (name: string, status: NetworkLink['status'], enabled = true) =>
+    ({ name, status, enabled }) as NetworkLink
+  const links = [link('b', 'up'), link('a', 'up'), link('x', 'down', false), link('c', 'degraded'), link('d', 'down')]
+  expect(worstFirst(links).map((l) => l.name)).toEqual(['d', 'c', 'a', 'b', 'x'])
 })

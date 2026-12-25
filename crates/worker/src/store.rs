@@ -5,11 +5,14 @@ use std::time::Instant;
 
 use nms_shared::AppError;
 use nms_shared::events::{Event, publish};
-use nms_shared::snmp::InterfaceSample;
+use nms_shared::snmp::optics::Optics;
+use nms_shared::snmp::{InterfaceSample, NOT_PRESENT};
+use nms_shared::timezone::AppTimezone;
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::outbox;
 use crate::poll::{DeviceState, Reading, Target};
 use crate::rate::{self, Previous, Rates};
 use crate::rules::{self, Rules, Verdict};
@@ -22,18 +25,13 @@ struct NewAlert {
     key: String,
 }
 
-/// `reading` kosong berarti perangkat tidak menjawab.
-pub async fn save(
-    db: &PgPool,
+/// Kunci perangkat dan kembalikan status serta jumlah kegagalannya. Kosong bila perangkat diubah, dimatikan,
+/// atau dihapus selama dibaca; hasilnya lalu tidak berlaku.
+async fn lock(
+    tx: &mut PgConnection,
     target: &Target,
-    state: &mut DeviceState,
-    reading: Option<Reading>,
-    rules: &Rules,
-) -> Result<(), AppError> {
-    let now = OffsetDateTime::now_utc();
-    let mut tx = db.begin().await?;
-    // Perangkat bisa diubah, dimatikan, atau dihapus selama polling; hasilnya lalu tidak berlaku.
-    let current: Option<(String, i32)> = sqlx::query_as(
+) -> Result<Option<(String, i32)>, sqlx::Error> {
+    sqlx::query_as(
         "SELECT d.status, d.consecutive_failures
          FROM devices d JOIN device_snmp_credentials c ON c.device_id = d.id
          WHERE d.id = $1 AND d.enabled AND d.hostname_or_ip = $2 AND d.snmp_port = $3
@@ -44,9 +42,22 @@ pub async fn save(
     .bind(&target.endpoint.hostname_or_ip)
     .bind(target.endpoint.snmp_port)
     .bind(target.endpoint.credentials_updated_at)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some((old_status, failures)) = current else {
+    .fetch_optional(tx)
+    .await
+}
+
+/// `reading` kosong berarti perangkat tidak menjawab.
+pub async fn save(
+    db: &PgPool,
+    target: &Target,
+    state: &mut DeviceState,
+    reading: Option<Reading>,
+    rules: &Rules,
+    zone: &AppTimezone,
+) -> Result<(), AppError> {
+    let now = OffsetDateTime::now_utc();
+    let mut tx = db.begin().await?;
+    let Some((old_status, failures)) = lock(&mut tx, target).await? else {
         tracing::debug!(device = %target.id, "perangkat berubah selama polling; hasil dibuang");
         return Ok(());
     };
@@ -99,14 +110,29 @@ pub async fn save(
     if let Some(Reading {
         at,
         system,
-        interfaces: Some(samples),
+        interfaces: Some(mut samples),
+        status_at,
+        optics,
         ..
     }) = reading
     {
         let old = state.previous.as_ref();
         let reboot = rate::rebooted(old.and_then(|p| p.uptime_cs), system.uptime_cs);
         let old = old.filter(|_| !reboot);
-        alerts_changed |= interfaces(&mut tx, target, rules, old, &samples, at, now).await?;
+        alerts_changed |= interfaces(
+            &mut tx,
+            target,
+            rules,
+            old,
+            &mut samples,
+            at,
+            status_at,
+            now,
+        )
+        .await?;
+        if let Some(optics) = optics {
+            alerts_changed |= save_optics(&mut tx, target, zone, &optics, now).await?;
+        }
         previous = Some(Previous {
             at,
             uptime_cs: system.uptime_cs,
@@ -192,23 +218,53 @@ async fn raise(
     Ok(created > 0)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn interfaces(
     tx: &mut PgConnection,
     target: &Target,
     rules: &Rules,
     previous: Option<&Previous>,
-    samples: &[InterfaceSample],
+    samples: &mut [InterfaceSample],
     at: Instant,
+    status_at: OffsetDateTime,
     now: OffsetDateTime,
 ) -> Result<bool, AppError> {
-    let old_status: HashMap<i32, Option<i16>> =
-        sqlx::query_as("SELECT if_index, oper_status FROM interfaces WHERE device_id = $1")
-            .bind(target.id)
-            .fetch_all(&mut *tx)
-            .await?
-            .into_iter()
-            .collect();
-    let ids = upsert(tx, target.id, samples, now).await?;
+    type Known = (i32, Option<i16>, Option<i16>, Option<OffsetDateTime>);
+    let known: Vec<Known> = sqlx::query_as(
+        "SELECT if_index, admin_status, oper_status, status_read_at
+         FROM interfaces WHERE device_id = $1",
+    )
+    .bind(target.id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let known: HashMap<i32, Known> = known.into_iter().map(|row| (row.0, row)).collect();
+    // Verifikasi seketika bisa selesai selagi tabel ini masih dibaca; hasilnya lebih baru.
+    let mut read_at = Vec::with_capacity(samples.len());
+    for sample in samples.iter_mut() {
+        match known.get(&sample.index) {
+            Some((_, admin, oper, Some(verified))) if *verified > status_at => {
+                (sample.admin_status, sample.oper_status) = (*admin, *oper);
+                read_at.push(*verified);
+            }
+            _ => read_at.push(status_at),
+        }
+    }
+    let samples = &*samples;
+    let ids = upsert(tx, target.id, samples, &read_at, now).await?;
+    if !samples.is_empty() {
+        // Port yang hilang dari perangkat, mis. modulnya dicabut, tidak boleh tetap tampak up.
+        sqlx::query(
+            "UPDATE interfaces SET oper_status = $4, status_read_at = $3, last_state_change_at = $3
+             WHERE device_id = $1 AND NOT if_index = ANY($2) AND oper_status IS DISTINCT FROM $4
+               AND coalesce(status_read_at <= $3, true)",
+        )
+        .bind(target.id)
+        .bind(samples.iter().map(|s| s.index).collect::<Vec<_>>())
+        .bind(status_at)
+        .bind(NOT_PRESENT)
+        .execute(&mut *tx)
+        .await?;
+    }
 
     let mut metrics = Metrics::default();
     let mut raised = Vec::new();
@@ -228,7 +284,7 @@ async fn interfaces(
             })
             .unwrap_or_default();
         metrics.push(id, sample, rates);
-        let before = old_status.get(&sample.index).copied().flatten();
+        let before = known.get(&sample.index).and_then(|k| k.2);
         for (verdict, alert) in evaluate(target, rules, id, sample, before, rates) {
             match verdict {
                 Verdict::Clear => {}
@@ -255,6 +311,13 @@ async fn interfaces(
     Ok(raise(tx, target.id, raised).await? || resolved > 0)
 }
 
+fn place(target: &Target, sample: &InterfaceSample) -> String {
+    match sample.name.as_ref().or(sample.descr.as_ref()) {
+        Some(name) => format!("{} {name}", target.name),
+        None => format!("{} #{}", target.name, sample.index),
+    }
+}
+
 /// Semua aturan interface yang aktif beserta putusannya.
 fn evaluate(
     target: &Target,
@@ -264,13 +327,7 @@ fn evaluate(
     before: Option<i16>,
     rates: Rates,
 ) -> Vec<(Verdict, NewAlert)> {
-    let label = sample
-        .name
-        .as_ref()
-        .or(sample.descr.as_ref())
-        .cloned()
-        .unwrap_or_else(|| format!("#{}", sample.index));
-    let place = format!("{} {label}", target.name);
+    let place = place(target, sample);
     let mut found = Vec::new();
     let mut check =
         |rule: &'static str, suffix: &str, judge: &dyn Fn(Option<f64>) -> (Verdict, String)| {
@@ -314,21 +371,27 @@ async fn upsert(
     tx: &mut PgConnection,
     device: Uuid,
     samples: &[InterfaceSample],
+    read_at: &[OffsetDateTime],
     now: OffsetDateTime,
 ) -> Result<HashMap<i32, (Uuid, bool)>, AppError> {
     let mac = |s: &InterfaceSample| s.mac.map(|m| m.map(|b| format!("{b:02x}")).join(":"));
     let rows: Vec<(i32, Uuid, bool)> = sqlx::query_as(
         "INSERT INTO interfaces (device_id, if_index, if_name, if_descr, if_alias, mac_address,
-                                 speed_bps, admin_status, oper_status, last_seen_at)
-         SELECT $1, i, name, descr, alias, mac::macaddr, speed, admin, oper, $2
+                                 speed_bps, admin_status, oper_status, last_seen_at,
+                                 status_read_at)
+         SELECT $1, i, name, descr, alias, mac::macaddr, speed, admin, oper, $2, read_at
          FROM unnest($3::int[], $4::text[], $5::text[], $6::text[], $7::text[], $8::bigint[],
-                     $9::smallint[], $10::smallint[])
-              AS t (i, name, descr, alias, mac, speed, admin, oper)
+                     $9::smallint[], $10::smallint[], $11::timestamptz[])
+              AS t (i, name, descr, alias, mac, speed, admin, oper, read_at)
          ON CONFLICT (device_id, if_index) DO UPDATE SET
              if_name = excluded.if_name, if_descr = excluded.if_descr,
              if_alias = excluded.if_alias, mac_address = excluded.mac_address,
              speed_bps = excluded.speed_bps, admin_status = excluded.admin_status,
-             oper_status = excluded.oper_status, last_seen_at = excluded.last_seen_at
+             oper_status = excluded.oper_status, last_seen_at = excluded.last_seen_at,
+             status_read_at = excluded.status_read_at,
+             last_state_change_at = CASE
+                 WHEN interfaces.oper_status IS DISTINCT FROM excluded.oper_status
+                 THEN excluded.status_read_at ELSE interfaces.last_state_change_at END
          RETURNING if_index, id, is_monitored",
     )
     .bind(device)
@@ -341,9 +404,290 @@ async fn upsert(
     .bind(samples.iter().map(|s| s.speed_bps).collect::<Vec<_>>())
     .bind(samples.iter().map(|s| s.admin_status).collect::<Vec<_>>())
     .bind(samples.iter().map(|s| s.oper_status).collect::<Vec<_>>())
+    .bind(read_at)
     .fetch_all(tx)
     .await?;
     Ok(rows.into_iter().map(|(i, id, on)| (i, (id, on))).collect())
+}
+
+/// Hasil verifikasi satu port sebagai (admin, oper). `None` berarti perangkat tidak menjawab.
+pub async fn save_port(
+    db: &PgPool,
+    target: &Target,
+    rules: &Rules,
+    port: Uuid,
+    reading: Option<(Option<i16>, Option<i16>)>,
+    read_at: OffsetDateTime,
+) -> Result<(), AppError> {
+    let mut tx = db.begin().await?;
+    let Some((old_status, failures)) = lock(&mut tx, target).await? else {
+        return Ok(());
+    };
+    let device_id = target.id;
+    let Some((admin, oper)) = reading else {
+        // Cukup menandai tidak terjangkau. Hitungan menuju status down tetap milik polling terjadwal.
+        sqlx::query(
+            "UPDATE devices SET consecutive_failures = greatest(consecutive_failures, 1)
+             WHERE id = $1",
+        )
+        .bind(device_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(());
+    };
+    let mut alerts_changed = false;
+    if old_status != "up" || failures > 0 {
+        sqlx::query(
+            "UPDATE devices SET status = 'up', consecutive_failures = 0, last_seen_at = $2
+             WHERE id = $1",
+        )
+        .bind(device_id)
+        .bind(read_at)
+        .execute(&mut *tx)
+        .await?;
+        alerts_changed |= device_alert(&mut tx, target, rules, &old_status, "up").await?;
+        if old_status != "up" {
+            let status = "up".to_owned();
+            publish(&mut *tx, &Event::DeviceStatus { device_id, status }).await?;
+        }
+    }
+    type Row = (i32, Option<String>, Option<String>, Option<i16>, bool);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT if_index, if_name, if_descr, oper_status, is_monitored FROM interfaces
+         WHERE id = $1 AND coalesce(status_read_at <= $2, true)",
+    )
+    .bind(port)
+    .bind(read_at)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((index, name, descr, before, monitored)) = row {
+        sqlx::query(
+            "UPDATE interfaces SET admin_status = coalesce($2, admin_status), oper_status = $3,
+                 status_read_at = $4,
+                 last_state_change_at = CASE WHEN oper_status IS DISTINCT FROM $3
+                                             THEN $4 ELSE last_state_change_at END
+             WHERE id = $1",
+        )
+        .bind(port)
+        .bind(admin)
+        .bind(oper)
+        .bind(read_at)
+        .execute(&mut *tx)
+        .await?;
+        let sample = InterfaceSample {
+            index,
+            name,
+            descr,
+            admin_status: admin,
+            oper_status: oper,
+            ..InterfaceSample::default()
+        };
+        // Harus di sini: polling berikutnya tidak lagi melihat perubahannya.
+        let judged = evaluate(target, rules, port, &sample, before, Rates::default())
+            .into_iter()
+            .find(|(_, alert)| monitored && alert.rule == rules::INTERFACE_DOWN);
+        match judged {
+            Some((Verdict::Raise, alert)) => {
+                alerts_changed |= raise(&mut tx, device_id, vec![alert]).await?;
+            }
+            Some((Verdict::Clear, alert)) => {
+                alerts_changed |= resolve(&mut tx, &alert.key).await?;
+            }
+            _ => {}
+        }
+        if before != oper {
+            publish(&mut *tx, &Event::Metrics { device_id }).await?;
+        }
+    }
+    if alerts_changed {
+        publish(&mut *tx, &Event::Alerts { device_id }).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn resolve(tx: &mut PgConnection, key: &str) -> Result<bool, sqlx::Error> {
+    let resolved = sqlx::query(
+        "UPDATE alerts SET status = 'resolved', resolved_at = now()
+         WHERE dedup_key = $1 AND status <> 'resolved'",
+    )
+    .bind(key)
+    .execute(tx)
+    .await?;
+    Ok(resolved.rows_affected() > 0)
+}
+
+#[derive(sqlx::FromRow)]
+struct OpticalPort {
+    id: Uuid,
+    port: String,
+    oper_status: Option<i16>,
+    rx_power_dbm: Option<f32>,
+    rx_warn_low_dbm: Option<f32>,
+    rx_crit_low_dbm: Option<f32>,
+    muted: bool,
+}
+
+/// Simpan keadaan SFP terbaru, riwayatnya, dan alert redaman. Batas yang sudah diatur tidak diubah.
+async fn save_optics(
+    tx: &mut PgConnection,
+    target: &Target,
+    zone: &AppTimezone,
+    optics: &[Optics],
+    now: OffsetDateTime,
+) -> Result<bool, AppError> {
+    fn column<T>(optics: &[Optics], pick: impl Fn(&Optics) -> T) -> Vec<T> {
+        optics.iter().map(pick).collect()
+    }
+    // SFP yang dicabut: nilainya dikosongkan, bukan dibiarkan seolah masih terpasang.
+    sqlx::query(
+        "UPDATE interface_optics o SET sfp_vendor = NULL, sfp_part_number = NULL, sfp_serial = NULL,
+             wavelength_nm = NULL, temperature_c = NULL, voltage_v = NULL, tx_bias_ma = NULL,
+             tx_power_dbm = NULL, rx_power_dbm = NULL, is_supported = false
+         FROM interfaces i
+         WHERE i.id = o.interface_id AND i.device_id = $1 AND NOT i.if_index = ANY($2)
+           AND (o.is_supported OR o.sfp_vendor IS NOT NULL OR o.sfp_serial IS NOT NULL)",
+    )
+    .bind(target.id)
+    .bind(column(optics, |o| o.if_index))
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "WITH input AS (
+             SELECT i.id, t.* FROM unnest($2::int[], $3::text[], $4::text[], $5::text[],
+                 $6::real[], $7::real[], $8::real[], $9::real[], $10::real[], $11::real[],
+                 $12::bool[])
+                 AS t (if_index, vendor, part, serial, wave, temp, volt, bias, tx, rx, supported)
+             JOIN interfaces i ON i.device_id = $1 AND i.if_index = t.if_index AND i.is_monitored
+         ), marked AS (
+             UPDATE interfaces SET is_sfp = true
+             WHERE id IN (SELECT id FROM input) AND NOT is_sfp
+         ), history AS (
+             INSERT INTO interface_optics_metrics (interface_id, collected_at, temperature_c,
+                 voltage_v, tx_bias_ma, tx_power_dbm, rx_power_dbm)
+             SELECT id, $13, temp, volt, bias, tx, rx FROM input WHERE supported
+         )
+         INSERT INTO interface_optics (interface_id, sfp_vendor, sfp_part_number, sfp_serial,
+             wavelength_nm, temperature_c, voltage_v, tx_bias_ma, tx_power_dbm, rx_power_dbm,
+             is_supported)
+         SELECT id, vendor, part, serial, wave, temp, volt, bias, tx, rx, supported FROM input
+         ON CONFLICT (interface_id) DO UPDATE SET sfp_vendor = excluded.sfp_vendor,
+             sfp_part_number = excluded.sfp_part_number, sfp_serial = excluded.sfp_serial,
+             wavelength_nm = excluded.wavelength_nm, temperature_c = excluded.temperature_c,
+             voltage_v = excluded.voltage_v, tx_bias_ma = excluded.tx_bias_ma,
+             tx_power_dbm = excluded.tx_power_dbm, rx_power_dbm = excluded.rx_power_dbm,
+             is_supported = excluded.is_supported",
+    )
+    .bind(target.id)
+    .bind(column(optics, |o| o.if_index))
+    .bind(column(optics, |o| o.vendor.clone()))
+    .bind(column(optics, |o| o.part_number.clone()))
+    .bind(column(optics, |o| o.serial.clone()))
+    .bind(column(optics, |o| o.wavelength_nm))
+    .bind(column(optics, |o| o.temperature_c))
+    .bind(column(optics, |o| o.voltage_v))
+    .bind(column(optics, |o| o.tx_bias_ma))
+    .bind(column(optics, |o| o.tx_power_dbm))
+    .bind(column(optics, |o| o.rx_power_dbm))
+    .bind(column(optics, Optics::is_supported))
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    let ports: Vec<OpticalPort> = sqlx::query_as(
+        "SELECT i.id, coalesce(i.if_name, i.if_descr, '#' || i.if_index) AS port, i.oper_status,
+                o.rx_power_dbm, o.rx_warn_low_dbm, o.rx_crit_low_dbm,
+                coalesce(greatest(d.maintenance_until, l.maintenance_until) > now(), false)
+                    AS muted
+         FROM interface_optics o
+         JOIN interfaces i ON i.id = o.interface_id
+         JOIN devices d ON d.id = i.device_id
+         LEFT JOIN network_links l ON i.id IN (l.a_interface_id, l.b_interface_id)
+         WHERE d.id = $1 AND i.is_monitored",
+    )
+    .bind(target.id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut changed = false;
+    for port in ports {
+        let key = format!("optic:{}:rx", port.id);
+        let (verdict, severity) = rules::optical(
+            port.rx_power_dbm,
+            port.rx_warn_low_dbm,
+            port.rx_crit_low_dbm,
+        );
+        match (verdict, port.rx_power_dbm) {
+            (Verdict::Clear, _) => changed |= resolve(tx, &key).await?,
+            // Port yang putus memang tidak menerima cahaya; itu sudah punya alert sendiri.
+            (Verdict::Raise, Some(rx)) if port.oper_status == Some(1) => {
+                let limit = if severity == "critical" {
+                    port.rx_crit_low_dbm
+                } else {
+                    port.rx_warn_low_dbm
+                }
+                .unwrap_or_default();
+                let detail = format!("RX: {rx:.1} dBm (Batas: {limit:.1} dBm)");
+                changed |=
+                    raise_optical(tx, target, zone, &port, severity, &key, &detail, now).await?;
+            }
+            _ => {}
+        }
+    }
+    Ok(changed)
+}
+
+/// Alert baru, atau naikkan yang aktif dari `warning` ke `critical`.
+#[allow(clippy::too_many_arguments)]
+async fn raise_optical(
+    tx: &mut PgConnection,
+    target: &Target,
+    zone: &AppTimezone,
+    port: &OpticalPort,
+    severity: &str,
+    key: &str,
+    detail: &str,
+    now: OffsetDateTime,
+) -> Result<bool, AppError> {
+    let place = format!("{} - {}", target.name, port.port);
+    let changed = sqlx::query(
+        "INSERT INTO alerts (device_id, interface_id, rule_type, severity, message, dedup_key)
+         VALUES ($1, $2, 'optical_power', $3, $4, $5)
+         ON CONFLICT (dedup_key) WHERE status <> 'resolved'
+         DO UPDATE SET severity = excluded.severity, message = excluded.message
+         WHERE alerts.severity = 'warning' AND excluded.severity = 'critical'",
+    )
+    .bind(target.id)
+    .bind(port.id)
+    .bind(severity)
+    .bind(format!("Redaman {place} | {detail}"))
+    .bind(key)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        > 0;
+    let open: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM alerts WHERE dedup_key = $1 AND status = 'open'")
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await?;
+    // Dicoba di tiap pembacaan, jadi yang tertahan maintenance menyusul setelahnya.
+    if let Some(alert) = open.filter(|_| !port.muted) {
+        let text = format!(
+            "[OPTIC {}] {place} | {detail} | {}",
+            severity.to_uppercase(),
+            zone.date_time(now)?
+        );
+        outbox::queue(
+            tx,
+            alert,
+            &format!("alert:{alert}:{severity}"),
+            severity,
+            &text,
+        )
+        .await?;
+    }
+    Ok(changed)
 }
 
 /// Kolom-kolom `interface_metrics` untuk satu INSERT.

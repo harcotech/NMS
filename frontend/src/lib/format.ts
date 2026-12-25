@@ -1,4 +1,4 @@
-import { format, formatDistanceToNow } from 'date-fns'
+import { formatDistanceToNow } from 'date-fns'
 import { id } from 'date-fns/locale'
 
 import type { AlertStatus } from '@/lib/api'
@@ -32,8 +32,81 @@ export function ago(iso: string | null): string {
   return iso ? formatDistanceToNow(new Date(iso), { addSuffix: true, locale: id }) : NONE
 }
 
-export function dateTime(value: string | number | null): string {
-  return value == null ? NONE : format(new Date(value), 'd MMM yyyy HH:mm', { locale: id })
+type Moment = string | number | null | undefined
+
+function zoned(timeZone: string) {
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone,
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+    timeZoneName: 'short',
+  })
+}
+
+let formatter = zoned('Asia/Jakarta')
+
+/** `APP_TIMEZONE` milik server. */
+export function setTimeZone(name: string) {
+  if (formatter.resolvedOptions().timeZone !== name) formatter = zoned(name)
+}
+
+function pieces(value: string | number) {
+  const parts = formatter.formatToParts(new Date(value))
+  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? ''
+  return {
+    day: `${get('day')} ${get('month')}`,
+    year: get('year'),
+    minute: `${get('hour')}:${get('minute')}`,
+    second: get('second'),
+    zone: get('timeZoneName'),
+  }
+}
+
+/** `25 Des 2026 10:15` */
+export function dateTime(value: Moment): string {
+  if (value == null) return NONE
+  const { day, year, minute } = pieces(value)
+  return `${day} ${year} ${minute}`
+}
+
+/** `25 Des 10:15:42 WIB` */
+export function stamp(value: Moment): string {
+  if (value == null) return NONE
+  const { day, minute, second, zone } = pieces(value)
+  return `${day} ${minute}:${second} ${zone}`
+}
+
+/** Label sumbu grafik. */
+export function axisTime(value: number, days: boolean): string {
+  const { day, minute } = pieces(value)
+  return days ? day : minute
+}
+
+/** Dua satuan terbesar, misalnya `2 jam 5 menit`. */
+export function duration(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  const parts: [number, string][] = [
+    [Math.floor(seconds / 86_400), 'hari'],
+    [Math.floor((seconds % 86_400) / 3600), 'jam'],
+    [Math.floor((seconds % 3600) / 60), 'menit'],
+    [seconds % 60, 'detik'],
+  ]
+  const first = parts.findIndex(([count]) => count > 0)
+  if (first < 0) return '0 detik'
+  return parts
+    .slice(first, first + 2)
+    .filter(([count]) => count > 0)
+    .map(([count, unit]) => `${count} ${unit}`)
+    .join(' ')
+}
+
+export function dbm(value: number | null | undefined): string {
+  return value == null ? NONE : `${number(value, 1)} dBm`
 }
 
 /** `sysUpTime` dalam perseratus detik. */

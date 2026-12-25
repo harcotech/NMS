@@ -1,5 +1,8 @@
 //! Satu-satunya pintu ke library SNMP. Kode lain tidak boleh memakai `async_snmp` langsung.
 
+pub mod optics;
+pub mod trap;
+
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::time::Duration;
@@ -183,6 +186,8 @@ pub struct Session {
     client: Client,
 }
 
+/// `ifOperStatus` notPresent.
+pub const NOT_PRESENT: i16 = 6;
 const MAX_REPETITIONS: u32 = 25;
 /// Batas baris per kolom agar perangkat yang rusak tidak menghabiskan memori.
 const MAX_ROWS: usize = 10_000;
@@ -265,6 +270,38 @@ impl Session {
             .filter_map(|vb| match vb.oid.as_ref().strip_prefix(root.as_ref())? {
                 [index] => Some((i32::try_from(*index).ok().filter(|i| *i > 0)?, vb.value)),
                 _ => None,
+            })
+            .collect())
+    }
+
+    /// Status port tertentu saja, sebagai (ifIndex, admin, oper). Jauh lebih cepat daripada membaca seluruh tabel.
+    /// Port yang sudah tidak ada di perangkat dilaporkan `NOT_PRESENT`.
+    pub async fn port_status(
+        &self,
+        ports: &[i32],
+    ) -> Result<Vec<(i32, Option<i16>, Option<i16>)>, SnmpError> {
+        let table = oid!(1, 3, 6, 1, 2, 1, 2, 2, 1);
+        let at = |column: u32, port: i32| table.child(column).child(port.unsigned_abs());
+        let wanted: Vec<Oid> = ports
+            .iter()
+            .flat_map(|port| [at(7, *port), at(8, *port)])
+            .collect();
+        let response = self.client.get_many(&wanted).await?;
+        let get = |oid: &Oid| {
+            response
+                .varbinds
+                .iter()
+                .find(|vb| vb.oid == *oid)
+                .map(|vb| &vb.value)
+        };
+        Ok(ports
+            .iter()
+            .map(|port| {
+                let oper = match get(&at(8, *port)) {
+                    Some(Value::NoSuchInstance | Value::NoSuchObject) => Some(NOT_PRESENT),
+                    value => status(value),
+                };
+                (*port, status(get(&at(7, *port))), oper)
             })
             .collect())
     }

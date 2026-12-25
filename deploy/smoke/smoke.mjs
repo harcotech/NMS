@@ -74,14 +74,33 @@ await step('login', async () => {
 })
 
 const events = []
+/** Log dari syslog yang dikirim run.sh, dicari begitu ada pemberitahuan. */
+let logFound = false
+async function findLog() {
+  const { items } = (await call('GET', '/logs?q=uji%20syslog&severity=6')).body
+  if (logFound || items[0]?.device_name !== 'Simulator') return
+  logFound = true
+  console.log('LOG diterima')
+}
 await step('WebSocket lewat Nginx', async () => {
   const { ticket } = (await call('POST', '/auth/ws-ticket')).body
   const socket = new WebSocket(`${api.replace('http', 'ws')}/ws`, ['nms', `ticket.${ticket}`])
-  socket.onmessage = (message) => events.push(JSON.parse(message.data))
+  socket.onmessage = (message) => {
+    const event = JSON.parse(message.data)
+    events.push(event)
+    if (event.type === 'logs' && !logFound) void findLog()
+    // Ditunggu oleh run.sh.
+    if (event.type === 'link_status') console.log(`JALUR ${event.status} ${Date.now()}`)
+    if (event.type === 'link_event' && event.interface_id) {
+      console.log(`LINK ${event.state} ${event.source}`)
+    }
+  }
   await new Promise((done, fail) => {
     socket.onopen = done
     socket.onerror = () => fail(new Error('WebSocket gagal dibuka'))
   })
+  socket.send(JSON.stringify({ type: 'subscribe', topics: ['dashboard', 'links', 'alerts', 'logs'] }))
+  await until('jawaban langganan', 5, () => events.some((e) => e.type === 'subscribed'))
 })
 
 await step('polling simulator lewat SNMPv3 dan event langsung', async () => {
@@ -113,6 +132,46 @@ await step('polling simulator lewat SNMPv3 dan event langsung', async () => {
   })
   const { points } = (await call('GET', `/interfaces/${traffic.id}/metrics?bucket=1m`)).body
   assert.ok(points.some((p) => p.rx_bps > 0))
+  const { system } = (await call('GET', '/dashboard/summary')).body
+  assert.ok(system.length === 3 && system.every((c) => c.status === 'ok'), JSON.stringify(system))
+})
+
+await step('jalur antar dua switch terpantau', async () => {
+  const added = async (path, body) => {
+    const reply = await call('POST', path, body)
+    assert.equal(reply.status, 201, JSON.stringify(reply.body))
+    return reply.body.id
+  }
+  const second = await added('/devices', {
+    name: 'Simulator 2',
+    hostname_or_ip: 'snmpd2',
+    poll_interval_sec: 10,
+    snmp: { version: 'v2c', community: 'public' },
+  })
+  const { items } = (await call('GET', '/devices')).body
+  const ports = []
+  for (const [id, pop] of [
+    [items.find((d) => d.name === 'Simulator').id, 'POP Pamah'],
+    [second, 'POP Mahadir'],
+  ]) {
+    const pop_id = await added('/pops', { name: pop })
+    assert.equal((await call('PATCH', `/devices/${id}`, { pop_id })).status, 200)
+    const port = await until('port ditemukan', 30, async () =>
+      (await call('GET', `/devices/${id}/interfaces`)).body.items.find((i) => i.if_index === 1),
+    )
+    ports.push(port.id)
+  }
+  const [a_interface_id, b_interface_id] = ports
+  const link = await added('/links', { name: 'POP Pamah -> POP Mahadir', a_interface_id, b_interface_id })
+  await until('jalur up', 30, async () => (await call('GET', `/links/${link}`)).body.status === 'up')
+})
+
+await step('banjir permintaan ditahan Nginx, lalu pulih', async () => {
+  const replies = await Promise.all(Array.from({ length: 400 }, () => fetch(`${api}/health`)))
+  const count = (status) => replies.filter((r) => r.status === status).length
+  assert.ok(count(200) >= 150 && count(429) > 0 && count(200) + count(429) === 400)
+  await new Promise((done) => setTimeout(done, 6000))
+  assert.equal((await call('GET', '/health')).status, 200)
 })
 
 await step('percobaan login dibatasi walau alamat dipalsukan', async () => {

@@ -134,6 +134,15 @@ impl From<sqlx::Error> for ApiError {
             Some("devices_target_key") => {
                 Self::Conflict("perangkat dengan alamat dan port ini sudah ada")
             }
+            Some("pops_name_key") => Self::Conflict("nama POP sudah dipakai"),
+            Some("pops_code_key") => Self::Conflict("kode POP sudah dipakai"),
+            Some("notification_channels_name_key") => Self::Conflict("nama kanal sudah dipakai"),
+            Some("devices_pop_id_fkey") => Self::field("pop_id", "POP tidak ditemukan"),
+            Some(
+                "network_links_a_interface_id_key"
+                | "network_links_b_interface_id_key"
+                | "network_links_one_link_per_port",
+            ) => Self::Conflict("port sudah dipakai jalur lain"),
             _ => Self::internal(error),
         }
     }

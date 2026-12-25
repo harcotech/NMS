@@ -29,6 +29,16 @@ pub async fn prune(db: &PgPool, days: u16) -> Result<u64, sqlx::Error> {
              WHERE collected_at < now() - make_interval(days => $1) LIMIT $2)",
         "DELETE FROM device_metrics WHERE id IN (SELECT id FROM device_metrics
              WHERE collected_at < now() - make_interval(days => $1) LIMIT $2)",
+        "DELETE FROM interface_optics_metrics WHERE id IN (SELECT id FROM interface_optics_metrics
+             WHERE collected_at < now() - make_interval(days => $1) LIMIT $2)",
+        "DELETE FROM network_link_events WHERE id IN (SELECT id FROM network_link_events
+             WHERE at < now() - make_interval(days => $1) LIMIT $2)",
+        // Catatan milik alert yang masih aktif mencegah pesannya terkirim dua kali.
+        "DELETE FROM notification_outbox WHERE id IN (SELECT o.id FROM notification_outbox o
+             LEFT JOIN alerts a ON a.id = o.alert_id
+             WHERE o.status IN ('sent', 'dead') AND coalesce(a.status, 'resolved') = 'resolved'
+               AND o.created_at < now() - make_interval(days => $1)
+               AND coalesce(a.resolved_at, '-infinity') < now() - interval '2 days' LIMIT $2)",
     ] {
         loop {
             let deleted = sqlx::query(statement)

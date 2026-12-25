@@ -244,3 +244,187 @@ async fn availability_report(db: PgPool) -> TestResult {
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
     Ok(())
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn optics_snapshot_and_trend(db: PgPool) -> TestResult {
+    let app = app(db)?;
+    let viewer = app.token("viewer", Role::Viewer).await?;
+    let (device, port) = seed(&app.db).await?;
+    let path = format!("/interfaces/{port}/optics");
+    let reply = app.call("GET", &path, &viewer, None).await?;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert!(reply.json["snapshot"].is_null() && points(&reply.json).is_empty());
+
+    sqlx::raw_sql(
+        "INSERT INTO interface_optics (interface_id, sfp_vendor, rx_power_dbm, tx_power_dbm,
+                                       rx_warn_low_dbm, rx_crit_low_dbm, is_supported)
+         SELECT id, 'ACME', -21.5, -2.25, -20, -25, true FROM interfaces WHERE if_index = 1;
+         INSERT INTO interface_optics_metrics (interface_id, collected_at, rx_power_dbm)
+         SELECT id, date_trunc('minute', now()) - make_interval(secs => 30 * n), -20 - n % 2
+         FROM interfaces, generate_series(1, 4) n WHERE if_index = 1",
+    )
+    .execute(&app.db)
+    .await?;
+    let reply = app.call("GET", &path, &viewer, None).await?;
+    let snapshot = &reply.json["snapshot"];
+    assert_eq!(snapshot["status"], "warning");
+    assert_eq!(snapshot["rx_power_dbm"], -21.5);
+    assert!(snapshot["temperature_c"].is_null());
+    let trend = points(&reply.json);
+    assert_eq!(trend.len(), 2);
+    assert_eq!(trend[0]["rx_power_dbm"], -20.5);
+    assert_eq!(trend[0]["rx_power_dbm_min"], -21.0);
+
+    let list = format!("/devices/{device}/interfaces");
+    let reply = app.call("GET", &list, &viewer, None).await?;
+    let optics = &reply.json["items"][0]["optics"];
+    assert_eq!(optics["optical_status"], "warning");
+    assert_eq!(optics["rx_power_dbm"], -21.5);
+    assert!(reply.json["items"][1]["optics"]["optical_status"].is_null());
+
+    let missing = format!("/interfaces/{}/optics", Uuid::nil());
+    let reply = app.call("GET", &missing, &viewer, None).await?;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        app.call("GET", &path, "", None).await?.status,
+        StatusCode::UNAUTHORIZED
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn optical_limits_and_port_list(db: PgPool) -> TestResult {
+    let app = app(db)?;
+    let viewer = app.token("viewer", Role::Viewer).await?;
+    let operator = app.token("operator", Role::Operator).await?;
+    let (_, port) = seed(&app.db).await?;
+    let path = format!("/interfaces/{port}/optics");
+    let limits = json!({"rx_warn_low_dbm": -20, "rx_crit_low_dbm": -25.5});
+    let set = |token, body| app.call("PATCH", &path, token, Some(body));
+    assert_eq!(
+        set(&viewer, limits.clone()).await?.status,
+        StatusCode::FORBIDDEN
+    );
+    // Belum ada SFP yang bisa diberi batas.
+    assert_eq!(
+        set(&operator, limits.clone()).await?.status,
+        StatusCode::CONFLICT
+    );
+    let missing = format!("/interfaces/{}/optics", Uuid::nil());
+    let reply = app
+        .call("PATCH", &missing, &operator, Some(limits.clone()))
+        .await?;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+
+    sqlx::raw_sql(
+        "INSERT INTO interface_optics (interface_id, rx_power_dbm, is_supported)
+         SELECT id, -21.5 - if_index, true FROM interfaces",
+    )
+    .execute(&app.db)
+    .await?;
+    let reply = set(&operator, limits).await?;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json["status"], "warning");
+    assert_eq!(reply.json["rx_crit_low_dbm"], -25.5);
+
+    // Batas kritis harus lebih rendah, juga terhadap nilai yang sudah tersimpan.
+    for (field, value) in [
+        ("rx_warn_low_dbm", json!(-61)),
+        ("rx_crit_low_dbm", json!(11)),
+        ("rx_crit_low_dbm", json!(-19)),
+    ] {
+        let reply = set(&operator, json!({ field: value })).await?;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            reply.json["error"]["fields"][field].is_string(),
+            "{}",
+            reply.text
+        );
+    }
+
+    let list = |query: &'static str| {
+        let (app, viewer) = (&app, &viewer);
+        async move {
+            app.call("GET", &format!("/optics{query}"), viewer, None)
+                .await
+        }
+    };
+    let reply = list("").await?;
+    assert_eq!(reply.json["total"], 2, "{}", reply.text);
+    assert_eq!(reply.json["items"][0]["interface_id"], json!(port));
+    assert_eq!(reply.json["items"][0]["device_name"], "sw");
+    assert_eq!(reply.json["items"][1]["snapshot"]["status"], "unknown");
+    for (query, total) in [
+        ("?status=warning", 1),
+        ("?status=critical", 0),
+        ("?search=GI0/2", 1),
+        ("?pop_id=00000000-0000-0000-0000-000000000000", 0),
+    ] {
+        assert_eq!(list(query).await?.json["total"], total, "{query}");
+    }
+
+    // `null` mematikan pemeriksaan; yang tidak dikirim tetap.
+    let reply = set(&operator, json!({"rx_warn_low_dbm": null})).await?;
+    assert!(reply.json["rx_warn_low_dbm"].is_null());
+    assert_eq!(reply.json["rx_crit_low_dbm"], -25.5);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn summary_covers_pops_links_and_nms_itself(db: PgPool) -> TestResult {
+    let app = app(db)?;
+    let viewer = app.token("viewer", Role::Viewer).await?;
+    let reply = app.call("GET", "/dashboard/summary", &viewer, None).await?;
+    // Worker yang belum pernah berjalan terlihat sebagai masalah.
+    let expected = json!([{"component": "worker", "status": "down", "last_heartbeat_at": null}]);
+    assert_eq!(reply.json["system"], expected);
+    assert_eq!(reply.json["pops"], json!({"total": 0, "items": []}));
+    assert_eq!(reply.json["timezone"], "Asia/Jakarta");
+
+    sqlx::raw_sql(
+        "INSERT INTO pops (name) VALUES ('Aman'), ('Kosong'), ('Mahadir'), ('Mati'), ('Pamah');
+         INSERT INTO devices (name, hostname_or_ip, snmp_version, status, pop_id)
+         SELECT p.name, p.name, 'v2c', CASE p.name WHEN 'Mati' THEN 'down' ELSE 'up' END, p.id
+         FROM pops p WHERE p.name <> 'Kosong';
+         INSERT INTO interfaces (device_id, if_index) SELECT id, 1 FROM devices;
+         INSERT INTO network_links (name, a_device_id, a_interface_id, b_device_id, b_interface_id,
+                                    status, down_since)
+         SELECT 'jalur', a.device_id, a.id, b.device_id, b.id, 'down', now()
+         FROM interfaces a JOIN devices da ON da.id = a.device_id AND da.name = 'Pamah',
+              interfaces b JOIN devices db ON db.id = b.device_id AND db.name = 'Mahadir';
+         INSERT INTO alerts (device_id, rule_type, severity, message, dedup_key)
+         SELECT id, 'optical_power', 'warning', 'redaman', 'o' FROM devices LIMIT 1;
+         INSERT INTO system_heartbeats (component, status, last_heartbeat_at)
+         VALUES ('worker', 'ok', now()), ('trap_receiver', 'ok', now() - interval '2 minutes'),
+                ('lama', 'ok', now() - interval '8 days')",
+    )
+    .execute(&app.db)
+    .await?;
+    let reply = app.call("GET", "/dashboard/summary", &viewer, None).await?;
+    let pops: Vec<(&str, &str)> = reply.json["pops"]["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((p["name"].as_str()?, p["status"].as_str()?)))
+        .collect();
+    let expected = [
+        ("Mati", "down"),
+        ("Mahadir", "degraded"),
+        ("Pamah", "degraded"),
+        ("Kosong", "unknown"),
+        ("Aman", "up"),
+    ];
+    assert_eq!(pops, expected);
+    assert_eq!(reply.json["links"]["down"], 1);
+    assert_eq!(
+        reply.json["optical_warnings"],
+        json!({"critical": 0, "warning": 1})
+    );
+    let system = &reply.json["system"];
+    assert_eq!(system.as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        (&system[0]["status"], &system[1]["status"]),
+        (&json!("down"), &json!("ok"))
+    );
+    Ok(())
+}

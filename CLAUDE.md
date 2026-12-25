@@ -3,25 +3,41 @@
 Monitoring switch lewat SNMP v2c/v3. Rust (Axum API + worker Tokio terpisah), PostgreSQL (SQLx), React + TypeScript.
 
 - Kontrak API: `Docs/api.md`. Produksi: `Docs/DEPLOYMENT.md`.
-- Rencana dan review gate: `Docs/CLAUDE_CODE_PLAN.md` (acuan utama). `Docs/Plan.Md` adalah draf awal.
-- Status: Phase 0-6 selesai; Phase 7 baru sebagian (laporan ketersediaan, CSV, dan notifikasi WhatsApp lewat WAHA), sisanya menunggu keputusan owner di `Docs/phase-7-report.md`. Pada 2026-12-24 owner meminta "langsung semua phase": fase dikerjakan berurutan tanpa menunggu persetujuan di tiap gate, tetapi tiap fase tetap diverifikasi dan dilaporkan di `Docs/phase-*-report.md`.
+- Rencana dan review gate: `Docs/CLAUDE_CODE_PLAN.md` **v2.1** (acuan utama). `Docs/Plan.Md` adalah draf awal. Keduanya hanya diubah Owner/Reviewer.
+- **Fase aktif: Phase 8 v2.1 (terakhir), menunggu review.** Laporan: `Docs/v2-phase-8-report.md`; sebelumnya `Docs/v2-phase-{1,2,3,4,5,6,7}-report.md` dan `Docs/PHASE0_SNMP_EVALUATION.md`.
+- Peran: Owner memutuskan, Reviewer memeriksa di tiap gate, Claude Code mengerjakan satu fase per instruksi.
+- Aplikasi yang sudah berjalan di server dibuat dengan penomoran fase rencana lama (`Docs/phase-*-report.md`). Rencana v2.1 menambah kemampuan di atasnya; jangan membuat ulang atau merusak yang sudah jalan.
 - Library SNMP: `async-snmp` dikunci di `=0.20.0`, hanya dipakai lewat `crates/shared/src/snmp.rs`. **Belum pernah diuji ke switch nyata** (switch belum ada); wajib lolos sebelum dipakai di produksi.
+
+## Struktur workspace
+
+- `crates/shared`: konfigurasi, kripto, database, klien SNMP, event. `crates/api`: REST dan WebSocket. `crates/worker`: polling, verifikasi port, status jalur, alert, notifikasi. Status jalur hanya diubah lewat `correlate::apply`; semua pesan keluar lewat `notification_outbox` dan dikirim `notify`.
+- `crates/collector`: penerima trap dan syslog. Tidak pernah mengubah status port; itu tugas polling. Di produksi hanya berjalan dengan `COMPOSE_PROFILES=collector`.
+- `frontend/`: React. `migrations/`: SQLx. `deploy/` dan `deploy.sh`: produksi.
+- `scripts/snmp-spike`: PoC untuk uji ke switch nyata, bukan kode produksi dan di luar workspace.
 
 ## Aturan kerja
 
-1. Kerjakan satu fase/slice pada satu waktu, berurutan.
+1. Kerjakan hanya satu fase/slice aktif. Jangan lanjut ke fase berikutnya tanpa persetujuan Reviewer.
 2. Jangan mengubah scope diam-diam. Jika desain atau dependensi bermasalah, berhenti dan laporkan opsi beserta trade-off.
 3. Tidak ada placeholder palsu atau silent fallback. Error harus eksplisit dan dicatat dengan `tracing`.
-4. Verifikasi sebelum menyerahkan hasil, dan lampirkan output nyata.
-5. Laporan akhir fase: ringkasan perubahan, daftar file, hasil verifikasi (pass/fail + warning), risiko/TODO.
+4. Verifikasi sebelum menyerahkan hasil, dan lampirkan output nyata. Yang tidak bisa dijalankan ditandai `PENDING`, bukan dianggap lolos.
+5. Laporan akhir fase: ringkasan perubahan, daftar file, hasil verifikasi (pass/fail/pending), risiko/TODO.
 
 ## Keamanan
 
 - Tidak ada secret di kode, log, response API, atau commit. `.env` tidak pernah di-commit; `.env.example` tanpa nilai rahasia.
 - Kredensial SNMP dienkripsi AES-256-GCM di DB dan hanya didekripsi di memori saat polling.
+- Token WhatsApp dan Telegram: diperlakukan sama. Bila disimpan di DB, wajib AES-256-GCM; tidak pernah masuk log atau response.
+- WebSocket hanya lewat tiket sekali pakai (`POST /api/v1/auth/ws-ticket`).
 - Jangan mencetak tipe yang memuat kredensial dengan `{:?}` (termasuk `snmp2::v3::Security`).
 - Query hanya lewat SQLx parameterized / compile-time checked.
 - Tanpa `unwrap`/`expect` di kode produksi.
+
+## Waktu
+
+- Database selalu UTC `TIMESTAMPTZ`. Tampilan dan pesan memakai `APP_TIMEZONE` (bawaan `Asia/Jakarta`), format `HH:mm:ss WIB`.
+- Simpan waktu kejadian dan waktu diterima secara terpisah untuk trap dan syslog; jam perangkat bisa salah.
 
 ## Konvensi
 
@@ -39,7 +55,8 @@ cargo run -p nms-api -- migrate      # terapkan migrasi
 cargo run -p nms-api -- create-admin USERNAME EMAIL   # password diminta di terminal
 cargo run -p nms-api                 # GET http://127.0.0.1:8080/api/v1/health
 cargo run -p nms-worker
-cargo run -p nms-worker -- test-notify   # pesan uji WhatsApp, butuh WAHA_URL di .env
+cargo run -p nms-collector           # butuh COLLECTOR_ALLOWED_CIDRS di .env
+cargo run -p nms-worker -- test-notify   # pesan uji ke semua kanal, butuh WA_BASE_URL di .env dan database
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

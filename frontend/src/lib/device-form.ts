@@ -1,6 +1,10 @@
 import type { AuthProtocol, Device, DeviceInput, PrivProtocol, SnmpInput, SnmpVersion } from '@/lib/api'
 
+/** Pilihan kosong; komponen Select tidak menerima nilai ''. */
+export const NO_POP = 'none'
+
 export interface DeviceForm {
+  pop_id: string
   name: string
   hostname_or_ip: string
   vendor: string
@@ -22,6 +26,7 @@ export interface DeviceForm {
 
 export function initialForm(device?: Device): DeviceForm {
   return {
+    pop_id: device?.pop_id ?? NO_POP,
     name: device?.name ?? '',
     hostname_or_ip: device?.hostname_or_ip ?? '',
     vendor: device?.vendor ?? '',
@@ -62,6 +67,7 @@ export function createPayload(form: DeviceForm): DeviceInput {
     snmp_port: Number(form.snmp_port),
     poll_interval_sec: Number(form.poll_interval_sec),
     enabled: form.enabled,
+    pop_id: form.pop_id === NO_POP ? null : form.pop_id,
     snmp: snmpInput(form),
   }
 }

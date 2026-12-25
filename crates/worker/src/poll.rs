@@ -3,7 +3,9 @@
 use std::time::{Duration, Instant};
 
 use nms_shared::crypto::SecretCipher;
+use nms_shared::snmp::optics::Optics;
 use nms_shared::snmp::{InterfaceSample, Policy, Session, SnmpError, SystemInfo};
+use nms_shared::timezone::AppTimezone;
 use nms_shared::{AppError, credentials};
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -17,12 +19,15 @@ use crate::store;
 /// Batas keras agar satu perangkat tidak menahan slot polling selamanya.
 const SYSTEM_DEADLINE: Duration = Duration::from_secs(30);
 const INTERFACES_DEADLINE: Duration = Duration::from_secs(60);
+/// Redaman berubah pelan, dan tabel sensornya bisa besar.
+const OPTICS_EVERY: Duration = Duration::from_secs(300);
 
 #[derive(Clone)]
 pub struct Poller {
     pub db: PgPool,
     pub cipher: SecretCipher,
     pub policy: Policy,
+    pub zone: AppTimezone,
 }
 
 /// Tujuan polling. Berubah salah satunya berarti sesi dan pembacaan lama tidak berlaku.
@@ -42,11 +47,44 @@ pub struct Target {
     pub endpoint: Endpoint,
 }
 
+impl Endpoint {
+    pub fn port(&self) -> Result<u16, AppError> {
+        u16::try_from(self.snmp_port)
+            .map_err(|_| AppError::Inconsistent("port SNMP di luar rentang"))
+    }
+}
+
+macro_rules! select_target {
+    ($tail:literal) => {
+        concat!(
+            "SELECT d.id, d.name, d.poll_interval_sec, d.hostname_or_ip, d.snmp_port,
+                    c.updated_at AS credentials_updated_at
+             FROM devices d JOIN device_snmp_credentials c ON c.device_id = d.id
+             WHERE d.enabled ",
+            $tail
+        )
+    };
+}
+
+impl Target {
+    pub async fn all(db: &PgPool) -> Result<Vec<Self>, sqlx::Error> {
+        sqlx::query_as(select_target!("")).fetch_all(db).await
+    }
+
+    pub async fn find(db: &PgPool, id: Uuid) -> Result<Option<Self>, sqlx::Error> {
+        sqlx::query_as(select_target!("AND d.id = $1"))
+            .bind(id)
+            .fetch_optional(db)
+            .await
+    }
+}
+
 #[derive(Default)]
 pub struct DeviceState {
     endpoint: Option<Endpoint>,
     session: Option<Session>,
     pub previous: Option<Previous>,
+    optics_due: Option<Instant>,
 }
 
 pub struct Reading {
@@ -55,6 +93,10 @@ pub struct Reading {
     pub system: SystemInfo,
     /// `None`: perangkat menjawab, tetapi tabel interface-nya gagal dibaca.
     pub interfaces: Option<Vec<InterfaceSample>>,
+    /// Sebelum tabel interface mulai dibaca.
+    pub status_at: OffsetDateTime,
+    /// `None`: belum waktunya dibaca, atau gagal.
+    pub optics: Option<Vec<Optics>>,
 }
 
 impl Poller {
@@ -77,7 +119,9 @@ impl Poller {
             tracing::warn!(device = %target.id, %error, "perangkat tidak terbaca");
             state.session = None;
         }
-        if let Err(error) = store::save(&self.db, target, state, reading.ok(), rules).await {
+        if let Err(error) =
+            store::save(&self.db, target, state, reading.ok(), rules, &self.zone).await
+        {
             tracing::error!(device = %target.id, %error, "hasil polling gagal disimpan");
         }
     }
@@ -91,8 +135,7 @@ impl Poller {
             Some(_) => None,
             None => Some(credentials::load(&self.db, &self.cipher, target.id).await?),
         };
-        let port = u16::try_from(target.endpoint.snmp_port)
-            .map_err(|_| AppError::Inconsistent("port SNMP di luar rentang"))?;
+        let port = target.endpoint.port()?;
         let system = timeout(SYSTEM_DEADLINE, async {
             let session = match (state.session.take(), credentials) {
                 (None, Some(credentials)) => {
@@ -113,6 +156,7 @@ impl Poller {
             Err(error) => return Ok(Err(error)),
         };
         let at = Instant::now();
+        let status_at = OffsetDateTime::now_utc();
         let interfaces = timeout(INTERFACES_DEADLINE, session.interfaces())
             .await
             .unwrap_or(Err(SnmpError::Timeout))
@@ -120,12 +164,30 @@ impl Poller {
                 tracing::warn!(device = %target.id, %error, "tabel interface gagal dibaca");
             })
             .ok();
+        let mut optics = None;
+        if let Some(ports) = &interfaces
+            && state.optics_due.is_none_or(|due| due <= at)
+        {
+            state.optics_due = Some(at + OPTICS_EVERY);
+            optics = timeout(
+                INTERFACES_DEADLINE,
+                session.optics(system.object_id.as_deref(), ports),
+            )
+            .await
+            .unwrap_or(Err(SnmpError::Timeout))
+            .inspect_err(|error| {
+                tracing::warn!(device = %target.id, %error, "data SFP gagal dibaca");
+            })
+            .ok();
+        }
         state.session = Some(session);
         Ok(Ok(Reading {
             at,
             rtt,
             system,
             interfaces,
+            status_at,
+            optics,
         }))
     }
 }

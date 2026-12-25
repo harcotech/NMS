@@ -1,6 +1,13 @@
-# Tambahan untuk uji menyeluruh: simulator SNMP di jaringan yang sama dengan worker.
+# Tambahan untuk uji menyeluruh: dua switch simulasi dan gateway WhatsApp tiruan.
 services:
-  snmpd:
+  snmpd: &switch
     # Relatif terhadap docker-compose.prod.yml.
     build: deploy/docker/snmpd
+    networks: [snmp]
+  snmpd2: *switch
+  waha:
+    image: node:24-alpine
+    init: true
+    command: ["node", "/waha.mjs"]
+    volumes: ["./deploy/smoke/waha.mjs:/waha.mjs:ro"]
     networks: [snmp]

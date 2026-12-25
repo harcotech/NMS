@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/api", "crates/shared", "crates/snmp-spike", "crates/worker"]
+members = ["crates/api", "crates/collector", "crates/shared", "crates/worker"]
 
 [workspace.package]
 edition = "2024"
@@ -45,6 +45,4 @@ opt-level = 3
 [profile.dev.package.sha1]
 opt-level = 3
 [profile.dev.package.sha2]
-opt-level = 3
-[profile.dev.package.snmp2]
 opt-level = 3

@@ -7,7 +7,9 @@ import { Confirm } from '@/components/confirm'
 import { DeviceDialog } from '@/components/device-dialog'
 import { Pagination } from '@/components/fields'
 import { EmptyState, InlineError, QueryView } from '@/components/states'
-import { BAD, DeviceBadge, GOOD, LinkBadge } from '@/components/status'
+import { BAD, DeviceBadge, GOOD, LinkBadge, MaintenanceBadge, OpticalBadge } from '@/components/status'
+import { MaintenanceButton } from '@/components/maintenance'
+import { OpticsCard } from '@/components/optics-card'
 import { TrafficChart } from '@/components/traffic-chart'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -22,7 +24,7 @@ import {
 } from '@/components/ui/table'
 import { api, type Device, type Interface, type Page, type SnmpTestResult } from '@/lib/api'
 import { usePermissions } from '@/lib/auth'
-import { ago, bps, number, uptime } from '@/lib/format'
+import { ago, bps, dbm, number, stamp, uptime } from '@/lib/format'
 
 const LIMIT = 50
 
@@ -75,12 +77,14 @@ function Header({ device }: { device: Device }) {
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">{device.name}</h1>
         <DeviceBadge device={device} />
-        <div className="ml-auto flex gap-2">
+        {device.maintenance_until && <MaintenanceBadge until={device.maintenance_until} />}
+        <div className="flex flex-wrap gap-2 sm:ml-auto">
           {operate && (
             <>
               <Button variant="outline" disabled={test.isPending} onClick={() => test.mutate()}>
                 <PlugZap aria-hidden /> {test.isPending ? 'Menguji...' : 'Uji SNMP'}
               </Button>
+              <MaintenanceButton path={`/devices/${device.id}`} name={device.name} until={device.maintenance_until} />
               <Button variant="outline" onClick={() => setDialog('edit')}>
                 <Pencil aria-hidden /> Ubah
               </Button>
@@ -134,6 +138,7 @@ function TestResult({ result }: { result: SnmpTestResult }) {
 function Details({ device }: { device: Device }) {
   const { snmp } = device
   const rows: [string, string | null][] = [
+    ['POP', device.pop_name],
     ['Alamat', `${device.hostname_or_ip}:${device.snmp_port}`],
     ['SNMP', [snmp.version, snmp.username, snmp.security_level].filter(Boolean).join(', ')],
     ['Interval', `${device.poll_interval_sec} detik`],
@@ -188,6 +193,15 @@ function Interfaces({ device }: { device: Device }) {
             {current && (
               <TrafficChart iface={current} pollIntervalSec={device.poll_interval_sec} />
             )}
+            {current && (current.is_sfp || current.optics.optical_status) && (
+              <OpticsCard
+                key={current.id}
+                interfaceId={current.id}
+                deviceId={device.id}
+                title={current.if_name ?? current.if_descr ?? `#${current.if_index}`}
+                pollIntervalSec={device.poll_interval_sec}
+              />
+            )}
             <Card>
               <CardHeader>
                 <CardTitle>
@@ -209,6 +223,7 @@ function Interfaces({ device }: { device: Device }) {
                         <TableHead className="text-right">Kecepatan</TableHead>
                         <TableHead className="text-right">RX</TableHead>
                         <TableHead className="text-right">TX</TableHead>
+                        <TableHead>Redaman RX</TableHead>
                         <TableHead className="text-right">Error</TableHead>
                         <TableHead className="text-right">Discard</TableHead>
                         <TableHead>Pantau</TableHead>
@@ -239,10 +254,25 @@ function Interfaces({ device }: { device: Device }) {
                             </TableCell>
                             <TableCell>
                               <LinkBadge admin={iface.admin_status} oper={iface.oper_status} />
+                              {iface.last_state_change_at && (
+                                <span className="block text-xs text-muted-foreground">
+                                  sejak {stamp(iface.last_state_change_at)}
+                                </span>
+                              )}
                             </TableCell>
                             <TableCell className="text-right">{bps(iface.speed_bps)}</TableCell>
                             <TableCell className="text-right">{bps(latest.rx_bps)}</TableCell>
                             <TableCell className="text-right">{bps(latest.tx_bps)}</TableCell>
+                            <TableCell>
+                              {iface.optics.optical_status ? (
+                                <span className="flex items-center gap-2">
+                                  {dbm(iface.optics.rx_power_dbm)}
+                                  <OpticalBadge status={iface.optics.optical_status} rx={iface.optics.rx_power_dbm} />
+                                </span>
+                              ) : (
+                                '-'
+                              )}
+                            </TableCell>
                             <TableCell className="text-right">
                               {sum(latest.rx_errors, latest.tx_errors)}
                             </TableCell>

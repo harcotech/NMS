@@ -1,29 +1,24 @@
 //! `nms-worker`: polling SNMP terjadwal dan notifikasi, terpisah dari API.
-//! `nms-worker test-notify`: kirim pesan uji ke semua tujuan WhatsApp lalu keluar.
+//! `nms-worker test-notify`: kirim pesan uji ke semua kanal yang aktif lalu keluar.
 
 use std::time::Duration;
 
-use nms_shared::config::{WahaConfig, WorkerConfig, load_dotenv};
-use nms_shared::{db, shutdown, telemetry};
-use nms_worker::notify::{self, Notifier};
+use nms_shared::config::{WorkerConfig, load_dotenv};
+use nms_shared::{channels, db, shutdown, telemetry};
+use nms_worker::notify::{self, Dispatcher};
 use nms_worker::poll::Poller;
-use nms_worker::{retention, scheduler};
+use nms_worker::{gateway, retention, scheduler, verify};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     load_dotenv()?;
     telemetry::init()?;
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] => {}
-        ["test-notify"] => {
-            let config = WahaConfig::load()?.ok_or("WAHA_URL belum diisi")?;
-            Notifier::new(config)?.test().await?;
-            println!("Pesan uji terkirim.");
-            return Ok(());
-        }
+    let test = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => false,
+        ["test-notify"] => true,
         _ => return Err("argumen: (kosong) | test-notify".into()),
-    }
+    };
     let config = WorkerConfig::load()?;
     let pool = db::pool(config.common.database);
     db::ping(&pool, Duration::from_secs(5)).await?;
@@ -31,18 +26,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         db: pool,
         cipher: config.common.cipher,
         policy: config.snmp,
+        zone: config.common.timezone,
     };
-    let sender = match config.waha {
-        Some(waha) => {
-            tracing::info!(chats = waha.chat_ids.len(), "notifikasi WhatsApp aktif");
-            let notifier = Notifier::new(waha)?;
-            Some(tokio::spawn(notify::run(poller.db.clone(), notifier)))
-        }
-        None => {
-            tracing::info!("notifikasi WhatsApp tidak aktif: WAHA_URL kosong");
-            None
-        }
+    let channels = channels::sync_env(&poller.db, &poller.cipher, &config.notify).await?;
+    tracing::info!(channels, "kanal notifikasi dari .env");
+    let dispatcher = Dispatcher {
+        db: poller.db.clone(),
+        cipher: poller.cipher.clone(),
+        zone: poller.zone.clone(),
+        http: gateway::client()?,
     };
+    if test {
+        for name in dispatcher.test_all().await? {
+            println!("{name}: pesan uji terkirim.");
+        }
+        return Ok(());
+    }
+    let sender = tokio::spawn(notify::run(dispatcher.clone()));
+    let watcher = tokio::spawn(notify::watch_health(dispatcher));
+    let verifier = tokio::spawn(verify::run(poller.clone()));
     let cleaner = tokio::spawn(retention::run(poller.db.clone(), config.retention_days));
     tracing::info!(max_concurrency = config.max_concurrency, "worker berjalan");
     scheduler::run(poller, config.max_concurrency, config.heartbeat, async {
@@ -52,9 +54,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })
     .await;
     cleaner.abort();
-    if let Some(sender) = sender {
-        sender.abort();
-    }
+    verifier.abort();
+    watcher.abort();
+    sender.abort();
     tracing::info!("worker berhenti");
     Ok(())
 }

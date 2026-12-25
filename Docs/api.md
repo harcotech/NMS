@@ -20,23 +20,91 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `POST /auth/ws-ticket` | semua | `{ticket, expires_in}` |
 | `GET, POST /users` | admin | daftar, buat |
 | `PATCH, DELETE /users/{id}` | admin | ubah, hapus |
-| `GET /devices` | semua | `search`, `status`, `limit`, `offset` |
+| `GET /devices` | semua | `search`, `status`, `pop_id`, `limit`, `offset` |
 | `POST /devices` | admin | `DeviceInput` |
 | `GET /devices/{id}` | semua | kredensial SNMP hanya berupa ringkasan |
 | `PATCH /devices/{id}` | operator | `hostname_or_ip`, `snmp_port`, dan `snmp` khusus admin |
 | `DELETE /devices/{id}` | admin | riwayat metrik dan alert ikut terhapus |
 | `POST /devices/{id}/test-snmp` | operator | selalu 200; hasilnya di `success` dan `error` |
-| `GET /devices/{id}/interfaces` | semua | `limit`, `offset`; memuat sampel terakhir |
+| `POST /devices/{id}/maintenance` | operator | `{duration_minutes}`, 1 sampai 10080 |
+| `DELETE /devices/{id}/maintenance` | operator | mengakhiri maintenance |
+| `GET /pops` | semua | `search`, `limit`, `offset` |
+| `POST /pops` | admin | `{name, code?, location?, notes?}` |
+| `GET /pops/{id}` | semua | |
+| `PATCH, DELETE /pops/{id}` | admin | hapus ditolak (409) bila masih ada perangkat |
+| `GET /links` | semua | `status`, `device_id`, `pop_id`, `limit`, `offset` |
+| `POST /links` | admin | `{name, a_interface_id, b_interface_id, notify_mode?, enabled?}` |
+| `GET /links/{id}` | semua | |
+| `PATCH, DELETE /links/{id}` | admin | mengganti port mengembalikan status ke `unknown`. `down_since` adalah awal gangguan dan baru kosong saat kedua sisi pulih |
+| `POST, DELETE /links/{id}/maintenance` | operator | sama seperti maintenance perangkat |
+| `GET /links/{id}/events` | semua | riwayat status jalur, terbaru dulu; `limit`, `cursor` |
+| `GET /devices/{id}/interfaces` | semua | `limit`, `offset`; memuat sampel terakhir, `is_sfp`, dan redaman di `optics` |
 | `GET /devices/{id}/metrics` | semua | ketersediaan dan waktu respons |
 | `PATCH /interfaces/{id}` | operator | `{is_monitored}` |
 | `GET /interfaces/{id}/metrics` | semua | trafik, error, discard |
-| `GET /dashboard/summary` | semua | KPI dan interface paling sibuk |
+| `GET /interfaces/{id}/optics` | semua | keadaan SFP terakhir di `snapshot`, dan tren redaman |
+| `PATCH /interfaces/{id}/optics` | operator | `{rx_warn_low_dbm?, rx_crit_low_dbm?}` dalam dBm, `null` mematikan; 409 bila port belum pernah melaporkan SFP |
+| `GET /optics` | semua | semua port ber-SFP, yang bermasalah lebih dulu; `status`, `pop_id`, `search`, `limit`, `offset` |
+| `GET /logs` | semua | log semua perangkat, lihat Log |
+| `GET /dashboard/summary` | semua | lihat Ringkasan dashboard |
 | `GET /reports/availability` | semua | `from`, `to`; ketersediaan dan jumlah gangguan tiap perangkat |
 | `GET /alerts` | semua | `status`, `severity`, `device_id`, `limit`, `offset` |
 | `POST /alerts/{id}/acknowledge` | operator | |
 | `POST /alerts/{id}/resolve` | operator | |
+| `GET /notifications/channels` | operator | keadaan gateway di `healthy` dan `health_detail` |
+| `POST /notifications/channels` | admin | `{name, provider, target, base_url?, session?, secret?, min_severity?, is_fallback?, enabled?}` |
+| `PATCH, DELETE /notifications/channels/{id}` | admin | kanal dari `.env` ditolak (409) |
+| `POST /notifications/test` | admin | `{channel_id}`; 202, hasilnya di riwayat |
+| `GET /notifications/outbox` | operator | `status`, `channel_id`, `limit`, `offset` |
+| `POST /notifications/outbox/{id}/retry` | operator | hanya untuk `failed` dan `dead` |
 
-Daftar menjawab `{items, total}`. `status=active` pada alert berarti `open` atau `acknowledged`.
+Daftar menjawab `{items, total}`, kecuali yang memakai `cursor`: `{items, next_cursor}` tanpa jumlah total. Kirim
+`next_cursor` apa adanya untuk halaman berikutnya; `null` berarti sudah habis. `status=active` pada alert berarti
+`open` atau `acknowledged`.
+
+## Ringkasan dashboard
+
+- `devices`, `links`, `active_alerts`, `traffic`, `top_interfaces`, dan `notifications`.
+- `timezone`: `APP_TIMEZONE`, dipakai web untuk semua jam.
+- `pops`: `{total, items}`, yang bermasalah lebih dulu, paling banyak 100. `status`: `down` (semua perangkat mati),
+  `degraded` (sebagian mati, atau ada jalur yang `down` atau `degraded`), `up`, atau `unknown`.
+- `optical_warnings`: `{critical, warning}`, jumlah alert redaman yang masih aktif.
+- `system`: bagian NMS sendiri. `worker` selalu ada; `trap_receiver` dan `syslog_collector` muncul setelah collector pernah
+  berjalan. `down` bila tidak memberi tanda selama satu menit. Worker yang mati tidak mengirim event, jadi klien perlu
+  memuat ulang ringkasan secara berkala.
+
+## Log
+
+- Bawaannya 24 jam terakhir. `from` dan `to` paling jauh 92 hari; `limit` 1 sampai 200.
+- `device_id`, `pop_id`, dan `severity` (0 sampai 7: tingkat itu dan yang lebih gawat).
+- `q` mencari potongan teks di isi pesan, minimal 3 karakter, tanpa membedakan huruf besar.
+- Saat pindah halaman, kirim juga `from` dan `to` dari jawaban pertama.
+- Pencarian yang melewati 5 detik dihentikan dan dijawab 422 di field `from`.
+- `device_id` bernilai `null` bila pengirimnya belum terdaftar. `received_at` waktu NMS; `source_timestamp` jam perangkat.
+
+## Redaman SFP
+
+- `snapshot` bernilai `null` bila port belum pernah melaporkan SFP. Nilai `null` di dalamnya berarti tidak dilaporkan.
+- `status`: `ok`, `warning`, `critical`, atau `unknown` (RX tidak dilaporkan, atau batasnya belum diisi).
+- Batas kritis tidak boleh lebih tinggi dari batas peringatan. Alert memakai batas baru saat redaman dibaca berikutnya.
+- Tren memakai parameter yang sama seperti Metrik. `rx_power_dbm_min` adalah redaman terburuk dalam bucket itu.
+
+## Jalur dan maintenance
+
+- Kedua port jalur harus milik perangkat yang berbeda (422), dan satu port hanya boleh dipakai satu jalur (409).
+- `status` jalur: `up`, `down`, `degraded` (satu sisi putus), atau `unknown` (ada sisi yang tidak terbaca).
+- `maintenance_until` bernilai `null` bila tidak sedang maintenance. Selama maintenance, alert tetap dicatat tetapi
+  pesan WhatsApp ditahan. Maintenance jalur menahan alert kedua portnya. Alert yang masih terbuka dikirim setelah
+  maintenance berakhir.
+
+## Notifikasi
+
+- `provider`: `waha` (butuh `base_url`) atau `telegram` (butuh `secret`). `secret` dan `base_url` tidak pernah
+  dikembalikan, hanya `has_secret` dan `has_base_url`. Mengganti `base_url` mewajibkan `secret` diisi ulang.
+- `session` hanya huruf, angka, `_`, dan `-`. `base_url` tidak boleh alamat 169.254.x.x.
+- `is_fallback`: dipakai setelah kanal utama gagal dua kali, atau langsung bila gateway menolak pesannya.
+- Status pesan: `pending`, `sent`, `failed` (akan diulang), `dead` (menyerah, atau ditolak gateway yang sedang siap). Mematikan kanal membuat antreannya `dead`.
+- `notifications` di `/dashboard/summary`: `{failed, dead, gateways_down}`; `dead` dihitung tujuh hari terakhir.
 
 ## Metrik
 
@@ -67,11 +135,21 @@ titik. Bucket tanpa sampel tidak dikirim, jadi klien yang memutus garis grafikny
 1. Ambil tiket lewat `POST /auth/ws-ticket`. Tiket berlaku 30 detik dan sekali pakai.
 2. Buka `GET /ws` dengan subprotocol `["nms", "ticket.<tiket>"]`. Tiket tidak dikirim di URL supaya tidak masuk log.
 
+Klien memilih topik dengan `{"type":"subscribe","topics":["dashboard","links","alerts","logs"]}`. Pilihan baru mengganti yang
+lama dan dijawab `{"type":"subscribed","topics"}`; perintah yang salah dijawab `{"type":"error","message"}`. Tanpa
+`subscribe`, semua topik dikirim kecuali `logs`.
+
+Tiap koneksi menerima paling banyak 50 event per detik. Kelebihannya diganti satu `resync`, paling sering tiap 5 detik.
+
 Pesan hanya penunjuk apa yang berubah. Klien mengambil datanya lewat REST, jadi hak akses tetap berlaku.
 
-| Pesan | Artinya |
-| --- | --- |
-| `{"type":"metrics","device_id"}` | ada sampel baru |
-| `{"type":"device_status","device_id","status"}` | status perangkat berubah |
-| `{"type":"alerts","device_id"}` | alert perangkat ini berubah |
-| `{"type":"resync"}` | ada event yang mungkin terlewat; muat ulang semuanya |
+| Pesan | Topik | Artinya |
+| --- | --- | --- |
+| `{"type":"metrics","device_id"}` | dashboard | ada sampel baru |
+| `{"type":"device_status","device_id","status"}` | dashboard | status perangkat berubah |
+| `{"type":"alerts","device_id"}` | alerts | alert perangkat ini berubah |
+| `{"type":"link_event","device_id","interface_id","state","source","at"}` | links | perangkat melaporkan port `up` atau `down` lewat `trap` atau `syslog`; belum diverifikasi. `interface_id` `null` bila portnya belum dikenal |
+| `{"type":"link_status","link_id","status"}` | links | status jalur berubah, sudah diverifikasi ke kedua sisinya |
+| `{"type":"notifications"}` | dashboard | antrean notifikasi atau keadaan gateway berubah |
+| `{"type":"logs"}` | logs | ada log perangkat baru; paling sering sekali per detik |
+| `{"type":"resync"}` | selalu | ada event yang mungkin terlewat; muat ulang semuanya |

@@ -2,11 +2,26 @@
 //! penerima mengambil datanya lewat API, jadi hak akses tetap berlaku.
 
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::AppError;
 
 pub const CHANNEL: &str = "nms_events";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkState {
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkSource {
+    Trap,
+    Syslog,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -19,6 +34,26 @@ pub enum Event {
         device_id: Uuid,
         status: String,
     },
+    /// Port dilaporkan putus atau tersambung oleh perangkatnya sendiri. Belum diverifikasi lewat polling.
+    LinkEvent {
+        device_id: Uuid,
+        /// Kosong bila portnya belum ada di inventaris.
+        interface_id: Option<Uuid>,
+        state: LinkState,
+        source: LinkSource,
+        /// Waktu diterima NMS.
+        #[serde(with = "time::serde::rfc3339")]
+        at: OffsetDateTime,
+    },
+    /// Status jalur antar-switch berubah, sudah diverifikasi ke kedua sisinya.
+    LinkStatus {
+        link_id: Uuid,
+        status: String,
+    },
+    /// Ada log perangkat baru; dikirim paling sering sekali per detik.
+    Logs,
+    /// Antrean notifikasi atau keadaan gateway berubah.
+    Notifications,
     /// Alert perangkat ini dibuat, di-acknowledge, atau selesai.
     Alerts {
         device_id: Uuid,

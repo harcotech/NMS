@@ -1,0 +1,20 @@
+[package]
+name = "snmp-poc"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Phase 0 v2.1: PoC polling, trap, dan OID optik. Bukan kode produksi."
+
+# Sengaja di luar workspace utama, supaya tidak ikut dibangun atau terpasang di server.
+[workspace]
+
+[dependencies]
+async-snmp = "=0.20.0"
+tokio = { version = "1.48", features = ["macros", "net", "rt", "time"] }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[profile.dev.package."*"]
+opt-level = 2

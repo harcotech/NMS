@@ -73,6 +73,14 @@ check_resources() {
   [ "$disk" -ge 8000 ] || die "ruang kosong hanya $disk MB; butuh sekitar 8 GB."
 }
 
+# Waktu gangguan di pesan dan masa berlaku login bergantung pada jam server.
+check_clock() {
+  command -v timedatectl >/dev/null || return 0
+  if [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" != yes ]; then
+    say "PERINGATAN: jam server belum tersinkron NTP. Aktifkan: timedatectl set-ntp true"
+  fi
+}
+
 fetch_code() {
   say "Mengambil kode terbaru"
   if [ -d $DIR/.git ]; then
@@ -103,12 +111,17 @@ HTTP_PORT=127.0.0.1:18080
 HTTPS_PORT=127.0.0.1:18443
 COMPOSE_FILE=docker-compose.prod.yml:deploy/behind-proxy.yml
 
-# Notifikasi WhatsApp lewat WAHA; kosongkan WAHA_URL untuk mematikan.
-WAHA_URL=
-WAHA_API_KEY=
-WAHA_SESSION=default
-WAHA_CHAT_IDS=
-WAHA_MIN_SEVERITY=critical
+# Notifikasi WhatsApp lewat WAHA; kosongkan WA_BASE_URL untuk mematikan.
+WA_BASE_URL=
+WA_API_KEY=
+WA_SESSION=default
+WA_GROUP_ID=
+WA_MIN_SEVERITY=critical
+
+# Penerima trap dan syslog; lihat Docs/DEPLOYMENT.md. Buka komentar setelah VPN ke jaringan switch siap.
+#COMPOSE_PROFILES=collector
+#COLLECTOR_LISTEN_IP=
+#COLLECTOR_ALLOWED_CIDRS=
 ENV
   )
   mv .env.new .env
@@ -142,7 +155,7 @@ build_images() {
   docker buildx rm --keep-state $BUILDER >/dev/null 2>&1 || true
   docker buildx create --name $BUILDER --driver docker-container --driver-opt \
     "memory=${limit}m,memory-swap=$((limit + swap / 2))m,cpu-shares=128" >/dev/null
-  BUILDX_BUILDER=$BUILDER docker compose build --build-arg CARGO_BUILD_JOBS=$jobs || status=$?
+  BUILDX_BUILDER=$BUILDER docker compose build --pull --build-arg CARGO_BUILD_JOBS=$jobs || status=$?
   # Cache build tetap disimpan supaya pembaruan berikutnya lebih cepat.
   docker buildx rm --keep-state $BUILDER >/dev/null
   [ $status = 0 ] || die "build gagal. Versi yang sedang berjalan tidak berubah."
@@ -152,6 +165,8 @@ start_stack() {
   if [ -n "$(docker compose ps -q --status running postgres 2>/dev/null)" ]; then backup; fi
   say "Membangun dan menjalankan NMS (pertama kali bisa 10-30 menit)"
   build_images
+  # Perbaikan keamanan PostgreSQL; versi utamanya tetap.
+  docker compose pull --ignore-buildable --quiet
   docker compose up -d --wait --remove-orphans
 }
 
@@ -294,6 +309,7 @@ main() {
     install)
       command -v apt-get >/dev/null || die "skrip ini untuk Ubuntu atau Debian."
       check_resources
+      check_clock
       install_packages
       command -v curl >/dev/null || apt_install curl
       fetch_code

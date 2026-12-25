@@ -1,4 +1,4 @@
-//! Enkripsi kredensial SNMP dengan AES-256-GCM.
+//! Enkripsi kredensial SNMP dan token kanal notifikasi dengan AES-256-GCM.
 //!
 //! Format tersimpan: `versi (1 byte) || nonce (12 byte) || ciphertext + tag`.
 //! Nonce acak disimpan bersama tiap nilai, jadi tidak butuh kolom terpisah.

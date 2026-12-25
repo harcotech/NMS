@@ -1,7 +1,7 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { type ChangeEvent, type FormEvent, useId, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type ChangeEvent, type FormEvent, useState } from 'react'
 
-import { SelectField, TextField } from '@/components/fields'
+import { SelectField, TextField, Toggle } from '@/components/fields'
 import { InlineError } from '@/components/states'
 import { Button } from '@/components/ui/button'
 import {
@@ -12,11 +12,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
-import { api, AUTH_PROTOCOLS, type Device, fieldErrors, PRIV_PROTOCOLS } from '@/lib/api'
+import { api, AUTH_PROTOCOLS, type Device, fetchAll, fieldErrors, type Pop, PRIV_PROTOCOLS } from '@/lib/api'
 import { usePermissions } from '@/lib/auth'
-import { createPayload, type DeviceForm, initialForm, updatePayload } from '@/lib/device-form'
+import { createPayload, type DeviceForm, initialForm, NO_POP, updatePayload } from '@/lib/device-form'
 
 const LEVELS = [
   { value: 'authPriv', label: 'authPriv (autentikasi dan enkripsi)' },
@@ -66,6 +64,7 @@ export function DeviceDialog({
       onClose()
     },
   })
+  const pops = useQuery({ queryKey: ['pops', 'all'], queryFn: () => fetchAll<Pop>('/pops') })
   const errors = fieldErrors(save.error)
   const text = (key: TextKey, errorKey: string = key) => ({
     value: form[key],
@@ -119,6 +118,17 @@ export function DeviceDialog({
               {...text('poll_interval_sec')}
             />
           </div>
+          <SelectField
+            label="POP"
+            value={form.pop_id}
+            disabled={!pops.data}
+            options={[
+              { value: NO_POP, label: 'Tanpa POP' },
+              ...(pops.data ?? []).map((pop) => ({ value: pop.id, label: pop.name })),
+            ]}
+            onChange={(pop_id) => set({ pop_id })}
+          />
+          <InlineError error={pops.error} />
           <Toggle label="Pantau perangkat ini" checked={form.enabled} onChange={(enabled) => set({ enabled })} />
           {device && admin && (
             <Toggle
@@ -228,23 +238,5 @@ function V3Fields({
         </div>
       )}
     </>
-  )
-}
-
-function Toggle({
-  label,
-  checked,
-  onChange,
-}: {
-  label: string
-  checked: boolean
-  onChange: (checked: boolean) => void
-}) {
-  const id = useId()
-  return (
-    <div className="flex items-center gap-2">
-      <Switch id={id} checked={checked} onCheckedChange={onChange} />
-      <Label htmlFor={id}>{label}</Label>
-    </div>
   )
 }

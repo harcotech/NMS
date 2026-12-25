@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::State;
-use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
 use base64::Engine;
@@ -25,6 +25,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiError, ApiResult};
+use crate::feed::{Broadcast, Feed, Topic, WINDOW};
 
 const PROTOCOL: &str = "nms";
 const TICKET_PREFIX: &str = "ticket.";
@@ -32,12 +33,10 @@ const TICKET_TTL: Duration = Duration::from_secs(30);
 const MAX_CONNECTIONS: usize = 500;
 const PING: Duration = Duration::from_secs(30);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
-/// Ada event yang mungkin terlewat; klien harus memuat ulang datanya.
-const RESYNC: &str = r#"{"type":"resync"}"#;
 
 /// Tiket hanya ada di memori, jadi hanya berlaku di proses API yang menerbitkannya.
 pub struct Hub {
-    events: broadcast::Sender<Utf8Bytes>,
+    events: broadcast::Sender<Broadcast>,
     tickets: Mutex<HashMap<String, (Uuid, Instant)>>,
     connections: Arc<Semaphore>,
     closing: watch::Sender<bool>,
@@ -96,13 +95,14 @@ async fn forward(db: &PgPool, hub: &Hub) -> Result<(), sqlx::Error> {
     let mut listener = PgListener::connect_with(db).await?;
     listener.listen(CHANNEL).await?;
     // `send` gagal hanya bila tidak ada klien, dan itu bukan masalah.
-    let _ = hub.events.send(RESYNC.into());
+    let _ = hub.events.send(Broadcast::Resync);
     // `None` berarti koneksi putus: event selama jeda hilang, jadi mulai lagi dengan resync.
     while let Some(notification) = listener.try_recv().await? {
         let payload = notification.payload();
         match serde_json::from_str::<Event>(payload) {
-            Ok(_) => {
-                let _ = hub.events.send(payload.into());
+            Ok(event) => {
+                let message = Broadcast::Event(Topic::of(&event), payload.into());
+                let _ = hub.events.send(message);
             }
             Err(error) => tracing::warn!(%error, "event tidak dikenal diabaikan"),
         }
@@ -150,28 +150,37 @@ pub async fn connect(
 async fn serve(mut socket: WebSocket, state: AppState, user: Uuid, _permit: OwnedSemaphorePermit) {
     let mut events = state.hub.events.subscribe();
     let mut closing = state.hub.closing.subscribe();
+    let mut feed = Feed::default();
+    let mut window = interval(WINDOW);
+    window.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut ping = interval(PING);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         let message = tokio::select! {
             () = async { let _ = closing.wait_for(|closing| *closing).await; } => break,
             event = events.recv() => match event {
-                Ok(event) => Message::Text(event),
-                Err(broadcast::error::RecvError::Lagged(_)) => Message::Text(RESYNC.into()),
+                Ok(event) => feed.offer(event, Instant::now()).map(Message::Text),
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    feed.lagged();
+                    None
+                }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
+            _ = window.tick() => feed.tick(Instant::now()).map(Message::Text),
             _ = ping.tick() => {
                 // Koneksi berumur panjang, jadi periksa lagi apakah user masih boleh.
                 if !is_active(&state.db, user).await {
                     break;
                 }
-                Message::Ping(Default::default())
+                Some(Message::Ping(Default::default()))
             }
             incoming = socket.recv() => match incoming {
                 None | Some(Err(_) | Ok(Message::Close(_))) => return,
-                Some(Ok(_)) => continue,
+                Some(Ok(Message::Text(text))) => feed.command(&text).map(Message::Text),
+                Some(Ok(_)) => None,
             },
         };
+        let Some(message) = message else { continue };
         // Klien yang berhenti membaca tidak boleh menahan koneksi.
         if !matches!(
             timeout(SEND_TIMEOUT, socket.send(message)).await,

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{AnyResult, App, TestResult, app};
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use nms_api::users::Role;
 use nms_api::ws;
 use nms_shared::events::{Event, publish};
@@ -108,5 +108,63 @@ async fn tickets_are_single_use(db: PgPool) -> TestResult {
     assert!(open(&url, "asal").await.is_err());
     // Access token bukan tiket.
     assert!(open(&url, &token).await.is_err());
+    Ok(())
+}
+
+/// Semua teks yang datang selama `period`.
+async fn collect(socket: &mut Socket, period: Duration) -> Vec<String> {
+    let mut texts = Vec::new();
+    let read = async {
+        while let Some(Ok(message)) = socket.next().await {
+            if let Message::Text(text) = message {
+                texts.push(text.to_string());
+            }
+        }
+    };
+    let _ = timeout(period, read).await;
+    texts
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_log_storm_does_not_flood_browsers(db: PgPool) -> TestResult {
+    let app = app(db)?;
+    let token = app.token("viewer", Role::Viewer).await?;
+    let url = serve(&app).await?;
+    let mut dashboard = open(&url, &ticket(&app, &token).await?).await?;
+    let mut viewer = open(&url, &ticket(&app, &token).await?).await?;
+    tokio::spawn(ws::listen(app.db.clone(), Arc::clone(&app.hub)));
+    for socket in [&mut dashboard, &mut viewer] {
+        assert!(wait_for(socket, "resync").await?.is_some());
+    }
+    let command = r#"{"type":"subscribe","topics":["logs"]}"#;
+    viewer.send(Message::text(command)).await?;
+    assert!(wait_for(&mut viewer, "subscribed").await?.is_some());
+
+    // Tiap NOTIFY dalam transaksi terpisah; isi yang sama dalam satu transaksi digabung PostgreSQL.
+    let storm = async {
+        for _ in 0..500 {
+            publish(&app.db, &Event::Logs).await?;
+        }
+        publish(
+            &app.db,
+            &Event::Alerts {
+                device_id: Uuid::nil(),
+            },
+        )
+        .await
+    };
+    let period = Duration::from_secs(4);
+    let (published, to_dashboard, to_viewer) = tokio::join!(
+        storm,
+        collect(&mut dashboard, period),
+        collect(&mut viewer, period)
+    );
+    published?;
+    println!("500 event log: dashboard {to_dashboard:?}, halaman log {to_viewer:?}");
+    // Dashboard hanya menerima alert; halaman log paling banyak satu pemberitahuan per detik.
+    assert_eq!(to_dashboard.len(), 1);
+    assert!(to_dashboard[0].contains("alerts"));
+    assert!((1..=5).contains(&to_viewer.len()));
+    assert!(to_viewer.iter().all(|t| t == r#"{"type":"logs"}"#));
     Ok(())
 }

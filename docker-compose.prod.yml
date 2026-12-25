@@ -7,6 +7,9 @@ x-hardening: &hardening
   tmpfs: ["/tmp"]
   cap_drop: ["ALL"]
   security_opt: ["no-new-privileges:true"]
+  # Kesalahan di NMS tidak boleh menghabiskan sumber daya aplikasi lain di server ini.
+  mem_limit: 256m
+  pids_limit: 200
   logging:
     driver: json-file
     options: { max-size: 10m, max-file: "5" }
@@ -16,11 +19,13 @@ x-backend-env: &backend-env
   SNMP_CRYPTO_KEY: ${SNMP_CRYPTO_KEY:?isi SNMP_CRYPTO_KEY}
   RUST_LOG: ${RUST_LOG:-info}
   LOG_FORMAT: json
+  APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Jakarta}
 
 services:
   postgres:
     <<: *hardening
     image: postgres:17-alpine
+    mem_limit: 512m
     user: postgres
     tmpfs: ["/tmp", "/var/run/postgresql:uid=70,gid=70"]
     environment:
@@ -84,12 +89,46 @@ services:
       SNMP_TIMEOUT_MS: ${SNMP_TIMEOUT_MS:-3000}
       SNMP_MAX_RETRIES: ${SNMP_MAX_RETRIES:-2}
       METRICS_RETENTION_DAYS: ${METRICS_RETENTION_DAYS:-30}
+      WA_PROVIDER: ${WA_PROVIDER:-waha}
+      WA_BASE_URL: ${WA_BASE_URL:-}
+      WA_API_KEY: ${WA_API_KEY:-}
+      WA_SESSION: ${WA_SESSION:-}
+      WA_GROUP_ID: ${WA_GROUP_ID:-}
+      WA_MIN_SEVERITY: ${WA_MIN_SEVERITY:-}
+      # Nama lama, dipakai bila WA_* kosong.
       WAHA_URL: ${WAHA_URL:-}
       WAHA_API_KEY: ${WAHA_API_KEY:-}
-      WAHA_SESSION: ${WAHA_SESSION:-default}
+      WAHA_SESSION: ${WAHA_SESSION:-}
       WAHA_CHAT_IDS: ${WAHA_CHAT_IDS:-}
-      WAHA_MIN_SEVERITY: ${WAHA_MIN_SEVERITY:-critical}
+      WAHA_MIN_SEVERITY: ${WAHA_MIN_SEVERITY:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
     networks: [db, snmp]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  # Penerima trap dan syslog. Hanya berjalan bila COMPOSE_PROFILES=collector ada di .env.
+  collector:
+    <<: *hardening
+    profiles: [collector]
+    image: nms-collector
+    build:
+      context: .
+      dockerfile: deploy/docker/backend.Dockerfile
+      target: collector
+    environment:
+      <<: *backend-env
+      COLLECTOR_ALLOWED_CIDRS: ${COLLECTOR_ALLOWED_CIDRS:-}
+      COLLECTOR_MAX_LOGS_PER_DEVICE: ${COLLECTOR_MAX_LOGS_PER_DEVICE:-200}
+      SYSLOG_RETENTION_DAYS: ${SYSLOG_RETENTION_DAYS:-14}
+    ports:
+      # Isi dengan alamat server di VPN. Bawaannya tidak menerima apa pun dari luar.
+      - "${COLLECTOR_LISTEN_IP:-127.0.0.1}:${COLLECTOR_TRAP_PORT:-162}:1162/udp"
+      - "${COLLECTOR_LISTEN_IP:-127.0.0.1}:${COLLECTOR_SYSLOG_PORT:-514}:5514/udp"
+      - "${COLLECTOR_LISTEN_IP:-127.0.0.1}:${COLLECTOR_SYSLOG_PORT:-514}:5514/tcp"
+    networks: [db, snmp]
+    # Penutupan menunggu antrean log tersimpan.
+    stop_grace_period: 15s
     depends_on:
       migrate: { condition: service_completed_successfully }
 

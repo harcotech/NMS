@@ -66,6 +66,7 @@ pub fn app(db: PgPool) -> AnyResult<App> {
         passwords: passwords.clone(),
         hub: Arc::clone(&hub),
         limits: Arc::new(Limits::new(false)),
+        timezone: nms_shared::timezone::AppTimezone::parse("Asia/Jakarta")?,
     };
     let peer = SocketAddr::from(([192, 0, 2, 1], 1));
     let router = router(state, cors(&[ORIGIN.into()])?).layer(MockConnectInfo(peer));

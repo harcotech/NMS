@@ -1,4 +1,4 @@
-import type { Bucket, InterfacePoint, Series } from '@/lib/api'
+import type { Bucket, Series } from '@/lib/api'
 
 const BUCKET_MS: Record<Bucket, number> = {
   '1m': 60_000,
@@ -31,7 +31,11 @@ export function timeTicks([from, to]: [number, number], count = 6): number[] {
  * Siapkan titik grafik. Bila sampel hilang lebih lama dari yang wajar untuk interval polling,
  * sisipkan titik kosong supaya garis terputus, bukan menyambung seolah ada data.
  */
-export function chartPoints(series: Series<InterfacePoint>, pollIntervalSec: number): ChartPoint[] {
+export function chartPoints<T extends { at: string }>(
+  series: Series<T>,
+  pollIntervalSec: number,
+  pick: (point: T) => { rx: number | null; tx: number | null },
+): ChartPoint[] {
   const longest = Math.max(BUCKET_MS[series.bucket], pollIntervalSec * 1000) * 2.5
   const points: ChartPoint[] = []
   for (const point of series.points) {
@@ -40,7 +44,7 @@ export function chartPoints(series: Series<InterfacePoint>, pollIntervalSec: num
     if (before && time - before.time > longest) {
       points.push({ time: (before.time + time) / 2, rx: null, tx: null })
     }
-    points.push({ time, rx: point.rx_bps, tx: point.tx_bps })
+    points.push({ time, ...pick(point) })
   }
   return points
 }

@@ -99,9 +99,41 @@ pub fn link(previous: Option<i16>, admin: Option<i16>, oper: Option<i16>) -> Ver
     }
 }
 
+/// RX dalam dBm; makin negatif makin lemah. Tingkatnya `critical` atau `warning`.
+/// Alert selesai setelah membaik 1 dB di atas batas, supaya tidak bolak-balik.
+pub fn optical(
+    rx: Option<f32>,
+    warn: Option<f32>,
+    critical: Option<f32>,
+) -> (Verdict, &'static str) {
+    const MARGIN: f32 = 1.0;
+    let below = |limit: Option<f32>, margin| rx.zip(limit).is_some_and(|(rx, l)| rx <= l + margin);
+    let verdict = match (warn.or(critical), rx) {
+        (None, _) => return (Verdict::Clear, "warning"),
+        (_, None) => return (Verdict::Keep, "warning"),
+        _ if below(critical, 0.0) => return (Verdict::Raise, "critical"),
+        _ if below(warn, 0.0) => Verdict::Raise,
+        _ if below(warn, MARGIN) || below(critical, MARGIN) => Verdict::Keep,
+        _ => Verdict::Clear,
+    };
+    (verdict, "warning")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optical_limits_have_a_margin() {
+        let at = |rx| optical(rx, Some(-20.0), Some(-25.0));
+        assert_eq!(at(Some(-18.9)).0, Verdict::Clear);
+        assert_eq!(at(Some(-19.5)).0, Verdict::Keep);
+        assert_eq!(at(Some(-20.0)), (Verdict::Raise, "warning"));
+        assert_eq!(at(Some(-25.0)), (Verdict::Raise, "critical"));
+        assert_eq!(at(None).0, Verdict::Keep);
+        assert_eq!(optical(Some(-40.0), None, None).0, Verdict::Clear);
+        assert_eq!(optical(Some(-24.5), None, Some(-25.0)).0, Verdict::Keep);
+    }
 
     #[test]
     fn device_goes_down_only_after_consecutive_failures() {

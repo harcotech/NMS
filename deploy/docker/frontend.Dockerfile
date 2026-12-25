@@ -6,8 +6,13 @@ RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 COPY frontend ./
 RUN npm run build
 
-# Berjalan sebagai uid 101, jadi memakai port di atas 1024.
-FROM nginxinc/nginx-unprivileged:1.29-alpine
+# Image resmi, karena perbaikan keamanannya terbit paling cepat. Varian slim tanpa curl dan pustaka gambar.
+FROM nginx:1.30-alpine-slim
+# Berjalan sebagai uid 101: port di atas 1024, dan berkas sementara di /tmp (lihat nms.conf).
+RUN apk upgrade --no-cache \
+    && sed -i -e '/^user /d' -e 's#^pid .*#pid /tmp/nginx.pid;#' /etc/nginx/nginx.conf \
+    && grep -q '^pid /tmp/nginx.pid;' /etc/nginx/nginx.conf
+USER 101
 COPY deploy/nginx/nms.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /src/dist /usr/share/nginx/html
 EXPOSE 8080 8443
