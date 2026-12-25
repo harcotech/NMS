@@ -49,10 +49,13 @@ pub struct Dispatcher {
 struct Item {
     channel_id: Uuid,
     alert_id: Uuid,
+    rule_type: String,
     severity: String,
     message: String,
     triggered_at: OffsetDateTime,
     resolved_at: Option<OffsetDateTime>,
+    /// Interface ini, atau penggantinya yang bernama sama, sekarang up.
+    is_up: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -181,8 +184,8 @@ impl Dispatcher {
                  WHERE greatest(d.maintenance_until, l.maintenance_until, '-infinity') <= now()
                    AND a.rule_type NOT IN ('link_down', 'link_flapping')
              )
-             SELECT c.id AS channel_id, a.id AS alert_id, a.severity, a.message, a.triggered_at,
-                    NULL::timestamptz AS resolved_at
+             SELECT c.id AS channel_id, a.id AS alert_id, a.rule_type, a.severity, a.message,
+                    a.triggered_at, NULL::timestamptz AS resolved_at, false AS is_up
              FROM audible a CROSS JOIN notification_channels c
              WHERE c.enabled AND NOT c.is_fallback AND a.status = 'open'
                AND a.rule_type <> 'optical_power'
@@ -194,7 +197,11 @@ impl Dispatcher {
                AND NOT EXISTS (SELECT FROM notification_outbox o WHERE o.channel_id = c.id
                                  AND o.dedup_key = 'alert:' || a.id || ':raised')
              UNION ALL
-             SELECT c.id, a.id, a.severity, a.message, a.triggered_at, a.resolved_at
+             SELECT c.id, a.id, a.rule_type, a.severity, a.message, a.triggered_at, a.resolved_at,
+                    EXISTS (SELECT FROM interfaces i JOIN interfaces n ON n.device_id = i.device_id
+                              AND (n.id = i.id OR coalesce(n.if_name, n.if_descr)
+                                                  = coalesce(i.if_name, i.if_descr))
+                            WHERE i.id = a.interface_id AND n.oper_status = 1)
              FROM audible a CROSS JOIN notification_channels c
              WHERE c.enabled AND a.status = 'resolved'
                AND greatest(a.resolved_at, a.muted_until) > now() - interval '1 day'
@@ -227,13 +234,18 @@ impl Dispatcher {
     }
 
     fn compose(&self, item: &Item) -> Result<(&'static str, String), AppError> {
+        // Seperti pesan jalur: `[DOWN]` dan `[UP]`, tanpa "down" di belakang nama.
+        let port = (item.rule_type == INTERFACE_DOWN)
+            .then(|| item.message.strip_suffix(" down").unwrap_or(&item.message));
         if let Some(resolved) = item.resolved_at {
-            let text = format!(
-                "[SELESAI] {}\nWaktu: {}\nDurasi: {}",
-                item.message,
-                self.zone.date_time(resolved)?,
-                duration(resolved - item.triggered_at)
-            );
+            let at = self.zone.date_time(resolved)?;
+            let lasted = duration(resolved - item.triggered_at);
+            // Alert juga selesai saat interface tidak lagi dipantau; itu bukan berarti sudah up.
+            if let Some(port) = port.filter(|_| item.is_up) {
+                let text = format!("[UP] {port}\nWaktu: {at}\nDurasi Down: {lasted}");
+                return Ok(("resolved", text));
+            }
+            let text = format!("[SELESAI] {}\nWaktu: {at}\nDurasi: {lasted}", item.message);
             return Ok(("resolved", text));
         }
         let label = match item.severity.as_str() {
@@ -242,7 +254,10 @@ impl Dispatcher {
             _ => "INFO",
         };
         let at = self.zone.date_time(item.triggered_at)?;
-        let text = format!("[{label}] {}\nWaktu: {at}", item.message);
+        let text = match port {
+            Some(port) => format!("[DOWN] {port}\nWaktu: {at}"),
+            None => format!("[{label}] {}\nWaktu: {at}", item.message),
+        };
         Ok(("raised", text))
     }
 

@@ -280,8 +280,8 @@ async fn a_monitored_interface_going_down_reaches_the_group_at_once(db: PgPool) 
     let runner = tokio::spawn(notify::run(dispatcher));
     sleep(Duration::from_millis(500)).await;
     for (oper, start) in [
-        (6, "[KRITIS] MikroTik <ovpn-SERVER300> down\nWaktu: "),
-        (1, "[SELESAI] MikroTik <ovpn-SERVER300> down\nWaktu: "),
+        (6, "[DOWN] MikroTik <ovpn-SERVER300>\nWaktu: "),
+        (1, "[UP] MikroTik <ovpn-SERVER300>\nWaktu: "),
     ] {
         let now = OffsetDateTime::now_utc();
         store::save_port(&db, &target, &rules, port, Some((None, Some(oper))), now).await?;
@@ -290,8 +290,43 @@ async fn a_monitored_interface_going_down_reaches_the_group_at_once(db: PgPool) 
         let (text, elapsed) = wait_for(&gateway, Duration::from_secs(limit)).await?;
         println!("status {oper} sampai diterima grup: {elapsed:?}");
         assert!(text.starts_with(start), "{text}");
+        assert_eq!(text.contains("\nDurasi Down: 0m "), oper == 1, "{text}");
     }
     runner.abort();
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn up_is_only_claimed_when_the_interface_is_up(db: PgPool) -> TestResult {
+    let (gateway, dispatcher) = start(&db).await?;
+    // vpn-a kembali dengan ifIndex baru; vpn-b tetap hilang dan pantauannya dimatikan.
+    sql(
+        &db,
+        "INSERT INTO devices (name, hostname_or_ip, snmp_version) VALUES ('sw', '10.0.0.1', 'v2c');
+         INSERT INTO interfaces (device_id, if_index, if_name, oper_status)
+         SELECT d.id, t.i, t.name, t.oper FROM devices d,
+             (VALUES (1, '<vpn-a>', 6), (2, '<vpn-a>', 1), (3, '<vpn-b>', 6)) AS t (i, name, oper);
+         INSERT INTO alerts (device_id, interface_id, rule_type, severity, message, dedup_key)
+         SELECT device_id, id, 'interface_down', 'critical', 'sw ' || if_name || ' down', id::text
+         FROM interfaces WHERE oper_status = 6",
+    )
+    .await?;
+    assert_eq!(round(&dispatcher).await?, 2);
+    let down = gateway.texts().join("\n");
+    assert!(
+        down.contains("[DOWN] sw <vpn-a>\n") && down.contains("[DOWN] sw <vpn-b>\n"),
+        "{down}"
+    );
+    sql(
+        &db,
+        "UPDATE alerts SET status = 'resolved', resolved_at = triggered_at + interval '326 s'",
+    )
+    .await?;
+    assert_eq!(round(&dispatcher).await?, 2);
+    let done = gateway.texts().join("\n");
+    assert!(done.contains("[UP] sw <vpn-a>\n"), "{done}");
+    assert!(done.contains("Durasi Down: 5m 26d"), "{done}");
+    assert!(done.contains("[SELESAI] sw <vpn-b> down\n"), "{done}");
     Ok(())
 }
 
