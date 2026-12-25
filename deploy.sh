@@ -177,8 +177,14 @@ install_site() {
 }
 
 site_http() {
+  echo "# Dibuat oleh $DIR/deploy.sh; perubahan manual akan tertimpa."
+  # Bawaan Nginx mengikuti CPU dan bisa hanya 32, terlalu kecil untuk nama domain ini. Direktif ini tidak
+  # boleh ganda, jadi pengaturan yang sudah ada dibiarkan.
+  if ! grep -RhsE --exclude=zz-nms.conf '^[[:space:]]*server_names_hash_bucket_size[[:space:]]' \
+    /etc/nginx/nginx.conf /etc/nginx/conf.d /etc/nginx/sites-enabled >/dev/null; then
+    echo "server_names_hash_bucket_size 128;"
+  fi
   cat <<NGINX
-# Dibuat oleh $DIR/deploy.sh; perubahan manual akan tertimpa.
 server {
     listen 80;
     server_name $DOMAIN;
