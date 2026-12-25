@@ -3,10 +3,12 @@ import { Bell, ChartNoAxesColumn, LayoutDashboard, LogOut, Network, Users, Wifi,
 import { Suspense } from 'react'
 import { NavLink, Outlet } from 'react-router'
 
+import { Brand, ThemeToggle } from '@/components/brand'
 import { InlineError, LoadingRows } from '@/components/states'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { useAuth, usePermissions } from '@/lib/auth'
+import { useSummary } from '@/lib/summary'
 import { type LiveStatus, useLive, useLiveUpdates } from '@/lib/live'
 
 const LINKS = [
@@ -31,15 +33,18 @@ export function Layout() {
   const signOut = useAuth((s) => s.signOut)
   // Bila server tidak terjangkau, cookie belum dihapus, jadi jangan berpura-pura sudah keluar.
   const logout = useMutation({ mutationFn: () => api.post('/auth/logout'), onSuccess: signOut })
+  const counts = useSummary().data?.active_alerts
+  const alerts = counts ? counts.critical + counts.warning + counts.info : 0
   const Signal = live === 'open' ? Wifi : WifiOff
 
   return (
-    <div className="flex min-h-svh flex-col bg-muted/40 md:flex-row">
-      <aside className="flex shrink-0 flex-col gap-1 border-b bg-background p-3 md:sticky md:top-0 md:h-svh md:w-52 md:border-r md:border-b-0">
-        <div className="flex items-center justify-between px-2 pb-1 md:pb-3">
-          <span className="font-semibold">NMS</span>
+    <div className="flex min-h-svh flex-col bg-background md:flex-row">
+      {/* Selalu gelap, di kedua tema. */}
+      <aside className="dark flex shrink-0 flex-col gap-2 border-b bg-background p-3 text-foreground md:sticky md:top-0 md:h-svh md:w-64 md:border-r md:border-b-0">
+        <div className="flex items-center justify-between px-2 pb-1 md:pt-1 md:pb-4">
+          <Brand />
           <span role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <Signal className="size-3.5" aria-hidden />
+            <Signal className={`size-3.5 ${live === 'open' ? 'text-green-400' : ''}`} aria-hidden />
             {LIVE[live]}
           </span>
         </div>
@@ -49,18 +54,27 @@ export function Layout() {
               key={to}
               to={to}
               end={to === '/'}
-              className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm whitespace-nowrap hover:bg-muted aria-[current=page]:bg-muted aria-[current=page]:font-medium"
+              className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm whitespace-nowrap text-muted-foreground transition-colors hover:bg-muted hover:text-foreground aria-[current=page]:bg-primary aria-[current=page]:font-medium aria-[current=page]:text-primary-foreground"
             >
               <Icon className="size-4" aria-hidden />
               {label}
+              {to === '/alerts' && alerts > 0 && (
+                <span
+                  aria-label={`${alerts} aktif`}
+                  className={`ml-auto rounded-full px-1.5 text-xs leading-5 font-medium text-white ${counts?.critical ? 'bg-red-700' : 'bg-slate-600'}`}
+                >
+                  {alerts}
+                </span>
+              )}
             </NavLink>
           ))}
         </nav>
-        <div className="flex items-center justify-between gap-2 px-2 md:mt-auto">
-          <div className="min-w-0 text-sm">
+        <div className="flex items-center justify-between gap-1 px-2 md:mt-auto md:border-t md:pt-3">
+          <div className="mr-auto min-w-0 text-sm">
             <p className="truncate">{user?.username}</p>
             <p className="text-xs text-muted-foreground">{user?.role}</p>
           </div>
+          <ThemeToggle />
           <Button
             variant="ghost"
             size="icon"
@@ -74,7 +88,7 @@ export function Layout() {
         </div>
         <InlineError error={logout.error} />
       </aside>
-      <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 space-y-5 p-4 md:p-6">
+      <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 space-y-5 p-4 md:p-8">
         <Suspense fallback={<LoadingRows />}>
           <Outlet />
         </Suspense>

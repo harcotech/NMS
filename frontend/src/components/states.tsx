@@ -1,5 +1,5 @@
 import type { UseQueryResult } from '@tanstack/react-query'
-import { CircleAlert } from 'lucide-react'
+import { CircleAlert, type LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -20,11 +20,24 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
   )
 }
 
-export function EmptyState({ title, children }: { title: string; children?: ReactNode }) {
+export function EmptyState({
+  icon: Icon,
+  title,
+  children,
+}: {
+  icon?: LucideIcon
+  title: string
+  children?: ReactNode
+}) {
   return (
     <div className="flex flex-col items-center gap-3 px-4 py-10 text-center text-sm">
+      {Icon && (
+        <span className="rounded-full bg-accent p-3 text-primary dark:text-blue-300">
+          <Icon className="size-6" aria-hidden />
+        </span>
+      )}
       <p className="font-medium">{title}</p>
-      {children && <div className="text-muted-foreground">{children}</div>}
+      {children && <div className="max-w-md text-muted-foreground">{children}</div>}
     </div>
   )
 }

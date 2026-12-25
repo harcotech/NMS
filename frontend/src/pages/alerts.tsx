@@ -1,4 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CircleCheck } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
 
@@ -66,7 +67,7 @@ export function AlertsPage() {
 
   return (
     <>
-      <h1 className="text-xl font-semibold">Alert</h1>
+      <h1 className="text-2xl font-semibold tracking-tight">Alert</h1>
       <div className="flex flex-wrap gap-2">
         <SelectField
           label="Status"
@@ -94,7 +95,10 @@ export function AlertsPage() {
         <QueryView query={query}>
           {({ items, total }) =>
             items.length === 0 ? (
-              <EmptyState title={status === 'active' ? 'Tidak ada alert aktif' : 'Tidak ada alert yang cocok'} />
+              <EmptyState
+                icon={status === 'active' ? CircleCheck : undefined}
+                title={status === 'active' ? 'Tidak ada alert aktif' : 'Tidak ada alert yang cocok'}
+              />
             ) : (
               <>
                 <Table>

@@ -18,9 +18,12 @@ interface Look {
   className: string
 }
 
-const GOOD = 'border-green-700/30 bg-green-50 text-green-800'
-const BAD = 'border-red-700/30 bg-red-50 text-red-800'
-const WARN = 'border-amber-700/30 bg-amber-50 text-amber-900'
+export const GOOD =
+  'border-green-700/30 bg-green-50 text-green-800 dark:border-green-400/30 dark:bg-green-400/10 dark:text-green-300'
+export const BAD =
+  'border-red-700/30 bg-red-50 text-red-800 dark:border-red-400/30 dark:bg-red-400/10 dark:text-red-300'
+const WARN =
+  'border-amber-700/30 bg-amber-50 text-amber-900 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-200'
 const PLAIN = 'border-border bg-muted text-foreground'
 
 /** Ikon dan teks selalu ada, jadi status tidak bergantung pada warna. */

@@ -58,7 +58,7 @@ export function UsersPage() {
   return (
     <>
       <div className="flex items-center justify-between gap-2">
-        <h1 className="text-xl font-semibold">Pengguna</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Pengguna</h1>
         <Button onClick={() => setEditing({ kind: 'form' })}>
           <Plus aria-hidden /> Tambah pengguna
         </Button>

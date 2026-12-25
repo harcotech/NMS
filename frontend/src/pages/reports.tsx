@@ -79,7 +79,7 @@ export function ReportsPage() {
   const report = query.isPlaceholderData ? undefined : query.data
   return (
     <>
-      <h1 className="text-xl font-semibold">Laporan ketersediaan</h1>
+      <h1 className="text-2xl font-semibold tracking-tight">Laporan ketersediaan</h1>
       <div className="flex flex-wrap items-center gap-2">
         <SelectField
           label="Periode"

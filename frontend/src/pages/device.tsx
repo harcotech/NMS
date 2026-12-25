@@ -7,7 +7,7 @@ import { Confirm } from '@/components/confirm'
 import { DeviceDialog } from '@/components/device-dialog'
 import { Pagination } from '@/components/fields'
 import { EmptyState, InlineError, QueryView } from '@/components/states'
-import { DeviceBadge, LinkBadge } from '@/components/status'
+import { BAD, DeviceBadge, GOOD, LinkBadge } from '@/components/status'
 import { TrafficChart } from '@/components/traffic-chart'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -73,7 +73,7 @@ function Header({ device }: { device: Device }) {
   return (
     <>
       <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-xl font-semibold">{device.name}</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">{device.name}</h1>
         <DeviceBadge device={device} />
         <div className="ml-auto flex gap-2">
           {operate && (
@@ -115,7 +115,7 @@ function Header({ device }: { device: Device }) {
 function TestResult({ result }: { result: SnmpTestResult }) {
   if (!result.success) {
     return (
-      <p role="alert" className="rounded-lg border border-red-700/30 bg-red-50 p-3 text-sm text-red-800">
+      <p role="alert" className={`rounded-lg border p-3 text-sm ${BAD}`}>
         Uji SNMP gagal: {result.error?.message}
       </p>
     )
@@ -123,7 +123,7 @@ function TestResult({ result }: { result: SnmpTestResult }) {
   return (
     <p
       role="status"
-      className="flex items-center gap-2 rounded-lg border border-green-700/30 bg-green-50 p-3 text-sm text-green-800"
+      className={`flex items-center gap-2 rounded-lg border p-3 text-sm ${GOOD}`}
     >
       <CircleCheck className="size-4 shrink-0" aria-hidden />
       Perangkat menjawab dalam {result.duration_ms} ms: {result.system?.name ?? result.system?.descr}

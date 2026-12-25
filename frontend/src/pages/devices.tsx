@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Plus } from 'lucide-react'
+import { Network, Plus } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
 
@@ -56,7 +56,7 @@ export function DevicesPage() {
   return (
     <>
       <div className="flex items-center justify-between gap-2">
-        <h1 className="text-xl font-semibold">Perangkat</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Perangkat</h1>
         {admin && (
           <Button onClick={() => setAdding(true)}>
             <Plus aria-hidden /> Tambah perangkat
@@ -91,7 +91,10 @@ export function DevicesPage() {
         <QueryView query={query}>
           {({ items, total }) =>
             items.length === 0 ? (
-              <EmptyState title={filtered ? 'Tidak ada perangkat yang cocok' : 'Belum ada perangkat'}>
+              <EmptyState
+                icon={filtered ? undefined : Network}
+                title={filtered ? 'Tidak ada perangkat yang cocok' : 'Belum ada perangkat'}
+              >
                 {!filtered && admin && 'Tambahkan switch pertama untuk mulai memantau.'}
               </EmptyState>
             ) : (

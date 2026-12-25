@@ -166,7 +166,11 @@ function Chart({
             labelFormatter={(time) => dateTime(Number(time))}
             formatter={(value) => bps(value == null ? null : Number(value))}
             itemStyle={{ color: 'var(--foreground)' }}
-            contentStyle={{ borderRadius: 8, borderColor: 'var(--border)' }}
+            contentStyle={{
+              borderRadius: 8,
+              borderColor: 'var(--border)',
+              background: 'var(--popover)',
+            }}
           />
           <Legend
             verticalAlign="top"

@@ -1,8 +1,21 @@
 import { useQuery } from '@tanstack/react-query'
+import {
+  Activity,
+  BellRing,
+  CircleCheck,
+  type LucideIcon,
+  Network,
+  Plus,
+  ServerCrash,
+  Server,
+} from 'lucide-react'
+import { useState } from 'react'
 import { Link } from 'react-router'
 
+import { DeviceDialog } from '@/components/device-dialog'
 import { EmptyState, QueryView } from '@/components/states'
 import { SeverityBadge } from '@/components/status'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   Table,
@@ -13,13 +26,12 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { type Alert, api, type Page, type Summary } from '@/lib/api'
+import { usePermissions } from '@/lib/auth'
+import { useSummary } from '@/lib/summary'
 import { ago, bps, number } from '@/lib/format'
 
 export function DashboardPage() {
-  const summary = useQuery({
-    queryKey: ['summary'],
-    queryFn: async () => (await api.get<Summary>('/dashboard/summary')).data,
-  })
+  const summary = useSummary()
   const alerts = useQuery({
     queryKey: ['alerts', 'recent'],
     queryFn: async () => {
@@ -29,12 +41,21 @@ export function DashboardPage() {
   })
   return (
     <>
-      <h1 className="text-xl font-semibold">Dashboard</h1>
+      <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
       <QueryView query={summary}>
         {(data) => (
           <>
             <Kpis data={data} />
-            <TopInterfaces rows={data.top_interfaces} />
+            {data.devices.total === 0 ? (
+              <FirstDevice />
+            ) : (
+              <div className="grid items-start gap-5 lg:grid-cols-3">
+                <div className="min-w-0 lg:col-span-2">
+                  <TopInterfaces rows={data.top_interfaces} />
+                </div>
+                <DeviceStatus devices={data.devices} />
+              </div>
+            )}
           </>
         )}
       </QueryView>
@@ -48,7 +69,7 @@ export function DashboardPage() {
           <QueryView query={alerts}>
             {({ items }) =>
               items.length === 0 ? (
-                <EmptyState title="Tidak ada alert aktif" />
+                <EmptyState icon={CircleCheck} title="Tidak ada alert aktif" />
               ) : (
                 <ul className="divide-y text-sm">
                   {items.map((alert) => (
@@ -70,6 +91,74 @@ export function DashboardPage() {
   )
 }
 
+function FirstDevice() {
+  const { admin } = usePermissions()
+  const [adding, setAdding] = useState(false)
+  return (
+    <Card>
+      <EmptyState icon={Network} title="Belum ada perangkat yang dipantau">
+        {admin ? (
+          <>
+            <p>
+              Siapkan alamat IP switch dan community SNMP-nya. Status dan trafik tampil setelah
+              perangkat ditambahkan.
+            </p>
+            <Button className="mt-4" onClick={() => setAdding(true)}>
+              <Plus aria-hidden /> Tambah perangkat pertama
+            </Button>
+          </>
+        ) : (
+          'Minta admin menambahkan perangkat pertama.'
+        )}
+      </EmptyState>
+      {adding && <DeviceDialog onClose={() => setAdding(false)} />}
+    </Card>
+  )
+}
+
+/** Warna status tetap sama di kedua tema; angka dan label selalu tampil di sampingnya. */
+function DeviceStatus({ devices }: { devices: Summary['devices'] }) {
+  const parts = [
+    { label: 'Up', count: devices.up, color: 'bg-[#0ca30c]' },
+    { label: 'Down', count: devices.down, color: 'bg-[#d03b3b]' },
+    { label: 'Belum diketahui', count: devices.unknown, color: 'bg-slate-500' },
+    { label: 'Nonaktif', count: devices.disabled, color: 'bg-slate-300 dark:bg-slate-700' },
+  ]
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>
+          <h2>Status perangkat</h2>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="flex h-3 gap-0.5 overflow-hidden rounded" aria-hidden>
+          {parts
+            .filter((part) => part.count > 0)
+            .map((part) => (
+              <div key={part.label} className={part.color} style={{ flexGrow: part.count }} />
+            ))}
+        </div>
+        <dl className="space-y-2 text-sm">
+          {parts.map((part) => (
+            <div key={part.label} className="flex items-center gap-2">
+              <span className={`size-2.5 rounded-full ${part.color}`} aria-hidden />
+              <dt className="text-muted-foreground">{part.label}</dt>
+              <dd className="ml-auto font-medium tabular-nums">{number(part.count)}</dd>
+            </div>
+          ))}
+        </dl>
+      </CardContent>
+    </Card>
+  )
+}
+
+const TONE = {
+  neutral: 'bg-blue-100 text-blue-800 dark:bg-blue-400/15 dark:text-blue-300',
+  good: 'bg-green-100 text-green-800 dark:bg-green-400/15 dark:text-green-300',
+  bad: 'bg-red-100 text-red-800 dark:bg-red-400/15 dark:text-red-300',
+}
+
 function Kpis({ data }: { data: Summary }) {
   const { devices, active_alerts: alerts, traffic } = data
   const other = [
@@ -78,34 +167,61 @@ function Kpis({ data }: { data: Summary }) {
   ].filter(Boolean)
   return (
     <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <Kpi label="Perangkat up" value={`${devices.up} / ${devices.total}`} note={other.join(', ')} />
-      <Kpi label="Perangkat down" value={number(devices.down)} bad={devices.down > 0} />
       <Kpi
+        icon={Server}
+        tone={devices.up > 0 ? 'good' : 'neutral'}
+        label="Perangkat up"
+        value={`${devices.up} / ${devices.total}`}
+        note={other.join(', ')}
+      />
+      <Kpi
+        icon={ServerCrash}
+        tone={devices.down > 0 ? 'bad' : 'neutral'}
+        label="Perangkat down"
+        value={number(devices.down)}
+      />
+      <Kpi
+        icon={BellRing}
+        tone={alerts.critical > 0 ? 'bad' : 'neutral'}
         label="Alert aktif"
         value={number(alerts.critical + alerts.warning + alerts.info)}
         note={`${alerts.critical} kritis, ${alerts.warning} peringatan`}
-        bad={alerts.critical > 0}
       />
-      <Kpi label="Trafik masuk" value={bps(traffic.rx_bps)} note={`Keluar ${bps(traffic.tx_bps)}`} />
+      <Kpi
+        icon={Activity}
+        tone="neutral"
+        label="Trafik masuk"
+        value={bps(traffic.rx_bps)}
+        note={`Keluar ${bps(traffic.tx_bps)}`}
+      />
     </dl>
   )
 }
 
 function Kpi({
+  icon: Icon,
+  tone,
   label,
   value,
   note,
-  bad = false,
 }: {
+  icon: LucideIcon
+  tone: keyof typeof TONE
   label: string
   value: string
   note?: string
-  bad?: boolean
 }) {
   return (
     <div className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
-      <dt className="text-sm text-muted-foreground">{label}</dt>
-      <dd className={`mt-1 text-2xl font-semibold ${bad ? 'text-red-700' : ''}`}>{value}</dd>
+      <dt className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
+        {label}
+        <span className={`rounded-lg p-2 ${TONE[tone]}`}>
+          <Icon className="size-4" aria-hidden />
+        </span>
+      </dt>
+      <dd className={`mt-1 text-2xl font-semibold ${tone === 'bad' ? 'text-red-700 dark:text-red-300' : ''}`}>
+        {value}
+      </dd>
       {note && <dd className="mt-1 text-xs text-muted-foreground">{note}</dd>}
     </div>
   )
