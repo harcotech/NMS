@@ -231,6 +231,10 @@ async fn interfaces(
     status_at: OffsetDateTime,
     started: OffsetDateTime,
 ) -> Result<bool, AppError> {
+    // Tabel kosong bukan berarti semua interface hilang, jadi alert yang ada dibiarkan.
+    if samples.is_empty() {
+        return Ok(false);
+    }
     type Known = (i32, Option<i16>, Option<i16>, Option<OffsetDateTime>);
     let known: Vec<Known> = sqlx::query_as(
         "SELECT if_index, admin_status, oper_status, status_read_at
@@ -253,20 +257,18 @@ async fn interfaces(
     }
     let samples = &*samples;
     let ids = upsert(tx, target.id, samples, &read_at, started).await?;
-    if !samples.is_empty() {
-        // Port yang hilang dari perangkat, mis. modulnya dicabut, tidak boleh tetap tampak up.
-        sqlx::query(
-            "UPDATE interfaces SET oper_status = $4, status_read_at = $3, last_state_change_at = $3
-             WHERE device_id = $1 AND NOT if_index = ANY($2) AND oper_status IS DISTINCT FROM $4
-               AND coalesce(status_read_at <= $3, true)",
-        )
-        .bind(target.id)
-        .bind(samples.iter().map(|s| s.index).collect::<Vec<_>>())
-        .bind(status_at)
-        .bind(NOT_PRESENT)
-        .execute(&mut *tx)
-        .await?;
-    }
+    // Port yang hilang dari perangkat, mis. modulnya dicabut, tidak boleh tetap tampak up.
+    sqlx::query(
+        "UPDATE interfaces SET oper_status = $4, status_read_at = $3, last_state_change_at = $3
+         WHERE device_id = $1 AND NOT if_index = ANY($2) AND oper_status IS DISTINCT FROM $4
+           AND coalesce(status_read_at <= $3, true)",
+    )
+    .bind(target.id)
+    .bind(samples.iter().map(|s| s.index).collect::<Vec<_>>())
+    .bind(status_at)
+    .bind(NOT_PRESENT)
+    .execute(&mut *tx)
+    .await?;
 
     let mut metrics = Metrics::default();
     let mut raised = Vec::new();
@@ -295,7 +297,7 @@ async fn interfaces(
                     && port_name(other) == port_name(sample)
             })
         };
-        if sample.oper_status == Some(NOT_PRESENT) && (is_dynamic(sample) || replaced()) {
+        if sample.oper_status == Some(NOT_PRESENT) && replaced() {
             continue;
         }
         let before = known.get(&sample.index).and_then(|k| k.2);
@@ -311,7 +313,18 @@ async fn interfaces(
         }
     }
     metrics.insert(tx, started).await?;
-    // Termasuk interface yang hilang dari perangkat atau tidak lagi dipantau.
+    for (id, sample, before) in missing(tx, target.id, samples).await? {
+        let judged = evaluate(target, rules, id, &sample, before, Rates::default());
+        for (verdict, alert) in judged {
+            if alert.rule == rules::INTERFACE_DOWN {
+                keep.push(alert.key.clone());
+                if verdict == Verdict::Raise {
+                    raised.push(alert);
+                }
+            }
+        }
+    }
+    // Termasuk interface yang sudah digantikan atau tidak lagi dipantau.
     let resolved = sqlx::query(
         "UPDATE alerts SET status = 'resolved', resolved_at = now()
          WHERE device_id = $1 AND dedup_key LIKE 'iface:%' AND status <> 'resolved'
@@ -329,10 +342,48 @@ fn port_name(sample: &InterfaceSample) -> Option<&String> {
     sample.name.as_ref().or(sample.descr.as_ref())
 }
 
-/// PPP dan VPN yang dibuat MikroTik saat klien tersambung, mis. `<ovpn-kantor>`. Interface ini dihapus saat klien
-/// putus dan dibuat lagi dengan ifIndex lain, jadi hilangnya bukan port yang down.
-fn is_dynamic(sample: &InterfaceSample) -> bool {
-    port_name(sample).is_some_and(|name| name.starts_with('<') && name.ends_with('>'))
+/// Interface terpantau yang tidak ada lagi di perangkat, beserta status di sampel terakhirnya. MikroTik menghapus
+/// interface VPN dan PPP saat kliennya putus, jadi hilang berarti down, kecuali sudah ada interface lain bernama
+/// sama: itu sambungan ulang dengan ifIndex baru.
+async fn missing(
+    tx: &mut PgConnection,
+    device: Uuid,
+    samples: &[InterfaceSample],
+) -> Result<Vec<(Uuid, InterfaceSample, Option<i16>)>, sqlx::Error> {
+    type Row = (Uuid, i32, Option<String>, Option<String>, Option<i16>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT i.id, i.if_index, i.if_name, i.if_descr,
+                (SELECT m.oper_status FROM interface_metrics m WHERE m.interface_id = i.id
+                 ORDER BY m.collected_at DESC LIMIT 1)
+         FROM interfaces i
+         WHERE i.device_id = $1 AND i.is_monitored AND i.oper_status = $3
+           AND NOT i.if_index = ANY($2)
+           AND NOT EXISTS (
+               SELECT FROM interfaces n
+               WHERE n.device_id = i.device_id AND n.id <> i.id
+                 AND coalesce(n.if_name, n.if_descr) = coalesce(i.if_name, i.if_descr)
+                 AND (n.oper_status IS DISTINCT FROM $3
+                      OR (coalesce(n.last_seen_at, '-infinity'), n.if_index)
+                         > (coalesce(i.last_seen_at, '-infinity'), i.if_index)))",
+    )
+    .bind(device)
+    .bind(samples.iter().map(|s| s.index).collect::<Vec<_>>())
+    .bind(NOT_PRESENT)
+    .fetch_all(tx)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, index, name, descr, before)| {
+            let sample = InterfaceSample {
+                index,
+                name,
+                descr,
+                oper_status: Some(NOT_PRESENT),
+                ..InterfaceSample::default()
+            };
+            (id, sample, before)
+        })
+        .collect())
 }
 
 fn place(target: &Target, sample: &InterfaceSample) -> String {
@@ -390,7 +441,8 @@ fn evaluate(
     found
 }
 
-/// Kembalikan ifIndex -> (id, is_monitored).
+/// Kembalikan ifIndex -> (id, is_monitored). Interface baru yang menggantikan interface bernama sama mewarisi
+/// pilihan pantaunya.
 async fn upsert(
     tx: &mut PgConnection,
     device: Uuid,
@@ -402,8 +454,13 @@ async fn upsert(
     let rows: Vec<(i32, Uuid, bool)> = sqlx::query_as(
         "INSERT INTO interfaces (device_id, if_index, if_name, if_descr, if_alias, mac_address,
                                  speed_bps, admin_status, oper_status, last_seen_at,
-                                 status_read_at)
-         SELECT $1, i, name, descr, alias, mac::macaddr, speed, admin, oper, $2, read_at
+                                 status_read_at, is_monitored)
+         SELECT $1, i, name, descr, alias, mac::macaddr, speed, admin, oper, $2, read_at,
+                coalesce((SELECT old.is_monitored FROM interfaces old
+                          WHERE old.device_id = $1 AND NOT old.if_index = ANY($3)
+                            AND coalesce(old.if_name, old.if_descr) = coalesce(name, descr)
+                          ORDER BY old.last_seen_at DESC NULLS LAST, old.if_index DESC LIMIT 1),
+                         true)
          FROM unnest($3::int[], $4::text[], $5::text[], $6::text[], $7::text[], $8::bigint[],
                      $9::smallint[], $10::smallint[], $11::timestamptz[])
               AS t (i, name, descr, alias, mac, speed, admin, oper, read_at)
@@ -507,8 +564,7 @@ pub async fn save_port(
             oper_status: oper,
             ..InterfaceSample::default()
         };
-        let gone = oper == Some(NOT_PRESENT)
-            && (is_dynamic(&sample) || is_replaced(&mut tx, port).await?);
+        let gone = oper == Some(NOT_PRESENT) && is_replaced(&mut tx, port).await?;
         // Harus di sini: polling berikutnya tidak lagi melihat perubahannya.
         let judged = evaluate(target, rules, port, &sample, before, Rates::default())
             .into_iter()

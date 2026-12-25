@@ -103,6 +103,8 @@ sudo docker compose exec worker nms-worker test-notify
 ```
 
 - Beberapa grup atau nomor dipisahkan dengan koma. Nama lama (`WAHA_URL`, `WAHA_CHAT_IDS`, dan seterusnya) masih dibaca.
+- Interface yang dipantau lalu down bertingkat `critical`, jadi ikut terkirim dengan pengaturan bawaan. Matikan **Pantau** di
+  halaman perangkat untuk interface yang tidak perlu dikabarkan, misalnya `<pppoe-...>` milik pelanggan.
 - Gangguan dikirim saat itu juga. Pesan berikutnya ke grup yang sama berjarak minimal 3 detik, dan yang masuk selama jeda
   digabung.
 - Bila gateway mati, pesan tetap di antrean dan diulang paling lama tiap menit, kira-kira selama sehari. Setelah itu

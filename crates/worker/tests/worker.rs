@@ -242,9 +242,9 @@ async fn interface_alerts(db: PgPool) -> AnyResult<()> {
     Ok(())
 }
 
-/// VPN MikroTik tersambung ulang: nama sama, ifIndex baru.
+/// VPN MikroTik: interface dihapus saat putus, lalu dibuat lagi dengan nama sama dan ifIndex baru.
 #[sqlx::test(migrations = "../../migrations")]
-async fn a_replaced_interface_leaves_no_alert(db: PgPool) -> AnyResult<()> {
+async fn a_vanished_interface_alerts_until_it_returns(db: PgPool) -> AnyResult<()> {
     let name = |mib: &Mib, index, text: &str| {
         mib.set(
             &[31, 1, 1, 1, 1, index],
@@ -278,31 +278,61 @@ async fn a_replaced_interface_leaves_no_alert(db: PgPool) -> AnyResult<()> {
         Ok(())
     };
 
-    // Laporan link down sampai sebelum polling: bukan port yang down.
-    let old = port(20).await?;
-    gone(&f, old).await?;
-    assert!(f.alerts().await?.is_empty());
-
-    // Alert lama yang telanjur ada diselesaikan setelah ifIndex baru terbaca.
-    sqlx::query(
-        "INSERT INTO alerts (device_id, interface_id, rule_type, severity, message, dedup_key)
-         SELECT device_id, id, 'interface_down', 'warning', 'x', 'iface:' || id || ':link_down'
-         FROM interfaces WHERE id = $1",
-    )
-    .bind(old)
-    .execute(&db)
-    .await?;
+    // Laporan putus sampai sebelum polling: alert saat itu juga, dan tetap aktif selama belum kembali.
+    let open = [pair("interface_down", "open")];
+    let done = [pair("interface_down", "resolved")];
+    gone(&f, port(20).await?).await?;
+    assert_eq!(f.alerts().await?, open);
     mib.remove_port(20);
+    f.poll().await?;
+    f.poll().await?;
+    assert_eq!(f.alerts().await?, open);
+    let alert: (String, String) = sqlx::query_as("SELECT severity, message FROM alerts")
+        .fetch_one(&db)
+        .await?;
+    assert_eq!(alert, pair("critical", "sw <ovpn-SERVER300> down"));
     tunnel(&mib, 21);
     f.poll().await?;
-    assert_eq!(f.alerts().await?, [pair("interface_down", "resolved")]);
+    assert_eq!(f.alerts().await?, done);
+    f.poll().await?;
+    assert_eq!(f.alerts().await?, done);
+
+    // Tanpa laporan apa pun, polling sendiri yang menemukannya. Baris 20 yang lebih lama tidak ikut.
+    sqlx::query("DELETE FROM alerts").execute(&db).await?;
+    mib.remove_port(21);
+    f.poll().await?;
+    assert_eq!(f.alerts().await?, open);
+    // Sudah hilang sebelum versi ini dipasang: tetap dikabarkan.
+    sqlx::query("DELETE FROM alerts").execute(&db).await?;
+    f.poll().await?;
+    assert_eq!(f.alerts().await?, open);
+    // Tidak dipantau: selesai, dan pilihan itu terbawa ke ifIndex baru.
+    let off = "UPDATE interfaces SET is_monitored = false WHERE if_index = 21";
+    sqlx::query(off).execute(&db).await?;
+    f.poll().await?;
+    assert_eq!(f.alerts().await?, done);
+    tunnel(&mib, 22);
+    f.poll().await?;
+    mib.remove_port(22);
+    f.poll().await?;
+    assert_eq!(f.alerts().await?, done);
+    let on = "UPDATE interfaces SET is_monitored = true";
+    sqlx::query(on).execute(&db).await?;
+    // Tersambung ulang di antara dua polling: tidak ada yang perlu dikabarkan.
+    tunnel(&mib, 23);
+    f.poll().await?;
+    mib.remove_port(23);
+    tunnel(&mib, 24);
+    f.poll().await?;
+    assert_eq!(f.alerts().await?, done);
     // Baris lama dan riwayatnya tetap ada.
     let rows: Vec<(i32, Option<i16>)> = sqlx::query_as(
         "SELECT if_index, oper_status FROM interfaces WHERE if_name LIKE '<ovpn%' ORDER BY 1",
     )
     .fetch_all(&db)
     .await?;
-    assert_eq!(rows, [(20, Some(6)), (21, Some(1))]);
+    let expected = [(20, 6), (21, 6), (22, 6), (23, 6), (24, 1)];
+    assert_eq!(rows, expected.map(|(index, oper)| (index, Some(oper))));
 
     // Perangkat yang tetap mencantumkan baris lamanya sebagai notPresent.
     tunnel(&mib, 20);

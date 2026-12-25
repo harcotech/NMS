@@ -11,6 +11,7 @@ pub fn detect(text: &str) -> Option<(LinkState, &str)> {
         .or_else(|| huawei(text))
         .or_else(|| juniper(text))
         .or_else(|| mikrotik(text))
+        .or_else(|| mikrotik_ppp(text))
         .filter(|(_, name)| (1..=MAX_NAME).contains(&name.len()))
 }
 
@@ -63,6 +64,23 @@ fn mikrotik(text: &str) -> Option<(LinkState, &str)> {
     (next == "link" && exact).then_some((state(last)?, name))
 }
 
+/// `<ovpn-kantor>: disconnected` atau `ovpn,info <ovpn-kantor>: connected`; juga L2TP, PPPoE, dan lainnya.
+fn mikrotik_ppp(text: &str) -> Option<(LinkState, &str)> {
+    let start = text.find('<')?;
+    // Di depan nama hanya boleh ada topik log.
+    let topics = text[..start].trim_end();
+    if topics.contains(char::is_whitespace) || !(topics.is_empty() || topics.contains(',')) {
+        return None;
+    }
+    let (name, event) = text[start..].split_once(": ")?;
+    let state = match event.trim_end() {
+        "connected" => LinkState::Up,
+        "disconnected" => LinkState::Down,
+        _ => return None,
+    };
+    name.ends_with('>').then_some((state, name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +120,12 @@ mod tests {
                 "ge-0/0/1",
             ),
             ("ether1 link down", Down, "ether1"),
+            ("<ovpn-SERVER300>: disconnected", Down, "<ovpn-SERVER300>"),
+            (
+                "l2tp,ppp,info <l2tp-kantor 2>: connected",
+                Up,
+                "<l2tp-kantor 2>",
+            ),
             (
                 "interface,info sfp-sfpplus2 link up (speed 10G, full duplex)",
                 Up,
@@ -121,6 +145,9 @@ mod tests {
             "please check link down there",
             "ether1 link downgraded",
             "Interface Gi0/1, changed state to reset",
+            "<ovpn-a>: terminating... - peer disconnected",
+            "user <admin>: disconnected",
+            "<30> x: connected",
             "OSPF neighbor 10.0.0.1 is down",
             ", changed state to down",
         ] {

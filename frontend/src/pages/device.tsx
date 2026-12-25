@@ -254,6 +254,8 @@ function Interfaces({ device }: { device: Device }) {
                       {items.map((iface) => {
                         const name = iface.if_name ?? iface.if_descr ?? `#${iface.if_index}`
                         const { latest } = iface
+                        // Tidak ada lagi di perangkat: sampel terakhirnya bukan trafik sekarang.
+                        const gone = iface.oper_status === 6
                         return (
                           <TableRow
                             key={iface.id}
@@ -282,8 +284,8 @@ function Interfaces({ device }: { device: Device }) {
                               )}
                             </TableCell>
                             <TableCell className="text-right">{bps(iface.speed_bps)}</TableCell>
-                            <TableCell className="text-right">{bps(latest.rx_bps)}</TableCell>
-                            <TableCell className="text-right">{bps(latest.tx_bps)}</TableCell>
+                            <TableCell className="text-right">{bps(gone ? null : latest.rx_bps)}</TableCell>
+                            <TableCell className="text-right">{bps(gone ? null : latest.tx_bps)}</TableCell>
                             <TableCell>
                               {iface.optics.optical_status ? (
                                 <span className="flex items-center gap-2">

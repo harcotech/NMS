@@ -1,5 +1,7 @@
 //! Notifikasi terhadap gateway tiruan dan database sungguhan.
 
+mod common;
+
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -15,8 +17,12 @@ use nms_shared::timezone::AppTimezone;
 use nms_worker::correlate::{self, Cause};
 use nms_worker::gateway;
 use nms_worker::notify::{self, Dispatcher};
+use nms_worker::poll::Target;
+use nms_worker::rules::Rules;
+use nms_worker::store;
 use serde_json::Value;
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use tokio::time::sleep;
 use uuid::Uuid;
 
@@ -251,6 +257,41 @@ async fn each_alert_is_sent_once_with_its_recovery(db: PgPool) -> TestResult {
     let texts = gateway.texts();
     assert!(texts[0].starts_with("[SELESAI] sw mati"), "{texts:?}");
     assert!(texts[0].ends_with("Durasi: 5m 26d"), "{texts:?}");
+    Ok(())
+}
+
+/// Pengaturan bawaan: kanal hanya menerima `critical`.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_monitored_interface_going_down_reaches_the_group_at_once(db: PgPool) -> TestResult {
+    let (gateway, dispatcher) = start(&db).await?;
+    let poller = common::poller(&db)?;
+    let device = common::device(&poller, "MikroTik", 161).await?;
+    let port: Uuid = sqlx::query_scalar(
+        "INSERT INTO interfaces (device_id, if_index, if_name, oper_status)
+         VALUES ($1, 20, '<ovpn-SERVER300>', 1) RETURNING id",
+    )
+    .bind(device)
+    .fetch_one(&db)
+    .await?;
+    let target = Target::find(&db, device)
+        .await?
+        .ok_or("perangkat tidak ada")?;
+    let rules = Rules::load(&db).await?;
+    let runner = tokio::spawn(notify::run(dispatcher));
+    sleep(Duration::from_millis(500)).await;
+    for (oper, start) in [
+        (6, "[KRITIS] MikroTik <ovpn-SERVER300> down\nWaktu: "),
+        (1, "[SELESAI] MikroTik <ovpn-SERVER300> down\nWaktu: "),
+    ] {
+        let now = OffsetDateTime::now_utc();
+        store::save_port(&db, &target, &rules, port, Some((None, Some(oper))), now).await?;
+        // Pesan kedua menunggu jeda tiga detik antarpesan.
+        let limit = if oper == 6 { 1 } else { 5 };
+        let (text, elapsed) = wait_for(&gateway, Duration::from_secs(limit)).await?;
+        println!("status {oper} sampai diterima grup: {elapsed:?}");
+        assert!(text.starts_with(start), "{text}");
+    }
+    runner.abort();
     Ok(())
 }
 

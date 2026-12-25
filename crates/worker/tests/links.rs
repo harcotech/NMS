@@ -412,7 +412,8 @@ async fn an_older_poll_does_not_undo_a_verification(db: PgPool) -> AnyResult<()>
     poll(&pair, &mut DeviceState::default()).await?;
     let state: i16 = sqlx::query_scalar(oper).fetch_one(&db).await?;
     assert_eq!(state, 2);
-    pair.sql("UPDATE interfaces SET status_read_at = now()")
+    // Satu detik lebih awal, supaya selisih kecil jam database tidak berpengaruh.
+    pair.sql("UPDATE interfaces SET status_read_at = now() - interval '1 second'")
         .await?;
     poll(&pair, &mut DeviceState::default()).await?;
     let state: i16 = sqlx::query_scalar(oper).fetch_one(&db).await?;
