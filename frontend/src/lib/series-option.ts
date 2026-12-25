@@ -1,0 +1,238 @@
+import type {
+  DataZoomComponentOption,
+  GridComponentOption,
+  LegendComponentOption,
+  LineSeriesOption,
+  TooltipComponentOption,
+} from 'echarts'
+import type { ComposeOption } from 'echarts/core'
+
+import { axisTime, dateTime, stamp } from '@/lib/format'
+import { type ChartPoint, isolated } from '@/lib/series'
+
+export type ChartOption = ComposeOption<
+  | DataZoomComponentOption
+  | GridComponentOption
+  | LegendComponentOption
+  | LineSeriesOption
+  | TooltipComponentOption
+>
+
+export interface Limit {
+  value: number
+  label: string
+  color: string
+  /** Arsir daerah di bawah batas ini. */
+  shade?: boolean
+}
+
+export interface Look {
+  names: { rx: string; tx: string }
+  format: (value: number | null) => string
+  /** Untuk nilai seperti dBm, yang tidak dimulai dari nol. */
+  floating?: boolean
+}
+
+/** Kanvas tidak mengenal variabel CSS, jadi nilainya dibaca dulu dari tema yang aktif. */
+export interface Palette {
+  /** Warna seri berformat `#rrggbb`. */
+  rx: string
+  tx: string
+  text: string
+  muted: string
+  border: string
+  surface: string
+  font: string
+}
+
+/** Batas sumbu untuk nilai yang tidak dimulai dari nol, selalu memuat semua garis batas. */
+export function bounds(points: ChartPoint[], limits: Limit[]): [number, number] {
+  const values = [...points.flatMap((p) => [p.rx, p.tx]), ...limits.map((l) => l.value)].filter(
+    (value) => value != null,
+  )
+  return [Math.floor(Math.min(...values) - 1), Math.ceil(Math.max(...values) + 1)]
+}
+
+export function seriesOption({
+  points,
+  domain,
+  days,
+  look,
+  limits,
+  palette,
+}: {
+  points: ChartPoint[]
+  domain: [number, number]
+  days: boolean
+  look: Look
+  limits: Limit[]
+  palette: Palette
+}): ChartOption {
+  const [low, high] = look.floating ? bounds(points, limits) : [0, undefined]
+  const line = (key: 'rx' | 'tx'): LineSeriesOption => {
+    const color = palette[key]
+    return {
+      id: key,
+      type: 'line',
+      name: look.names[key],
+      color,
+      connectNulls: false,
+      lineStyle: { width: 2, color },
+      areaStyle: {
+        origin: 'start',
+        color: {
+          type: 'linear',
+          x: 0,
+          y: 0,
+          x2: 0,
+          y2: 1,
+          colorStops: [
+            { offset: 0, color: `${color}33` },
+            { offset: 1, color: `${color}00` },
+          ],
+        },
+      },
+      // Titik biasa baru tampak saat disorot; titik tanpa tetangga selalu tampak karena tidak punya garis.
+      showAllSymbol: true,
+      symbol: 'circle',
+      symbolSize: 8,
+      itemStyle: { color, opacity: 0 },
+      emphasis: { scale: false, itemStyle: { color, opacity: 1 }, lineStyle: { width: 2 } },
+      data: points.map((point, index) => ({
+        value: [point.time, point[key]] as [number, number],
+        ...(isolated(points, index, key) && { itemStyle: { color, opacity: 1 } }),
+      })),
+    }
+  }
+  const rx = line('rx')
+  // Selalu dikirim, supaya batas yang dihapus ikut hilang dari grafik.
+  rx.markLine = {
+    silent: true,
+    symbol: 'none',
+    data: limits.map(({ value, label, color, shade }) => ({
+      yAxis: value,
+      lineStyle: { color, type: 'dashed', width: 1.5 },
+      label: {
+        formatter: label,
+        // Di sisi berlawanan, supaya kedua label tidak bertumpuk bila batasnya berdekatan.
+        position: shade ? 'insideStartTop' : 'insideEndTop',
+        color: palette.text,
+        textBorderColor: palette.surface,
+        textBorderWidth: 3,
+        fontSize: 11,
+      },
+    })),
+  }
+  rx.markArea = {
+    silent: true,
+    data: limits
+      .filter((limit) => limit.shade)
+      .map(({ value, color }) => [{ yAxis: value, itemStyle: { color, opacity: 0.08 } }, { yAxis: low }]),
+  }
+  const axisLabel = { color: palette.muted, fontSize: 12 }
+  return {
+    animation: false,
+    textStyle: { fontFamily: palette.font },
+    grid: { top: 36, right: 24, bottom: 84, left: 76 },
+    legend: {
+      top: 0,
+      left: 0,
+      icon: 'roundRect',
+      itemWidth: 16,
+      itemHeight: 3,
+      // Tanpa ini tandanya ikut tembus pandang seperti titik seri.
+      itemStyle: { opacity: 1 },
+      inactiveColor: palette.muted,
+      textStyle: { color: palette.text, fontSize: 13 },
+    },
+    tooltip: {
+      trigger: 'axis',
+      confine: true,
+      transitionDuration: 0,
+      backgroundColor: palette.surface,
+      borderColor: palette.border,
+      textStyle: { color: palette.text, fontSize: 13 },
+      axisPointer: {
+        type: 'cross',
+        lineStyle: { color: palette.muted },
+        crossStyle: { color: palette.muted },
+        label: { color: palette.text, backgroundColor: palette.surface, borderColor: palette.border, borderWidth: 1 },
+      },
+      formatter: (params) => tooltip(Array.isArray(params) ? params : [params], look),
+    },
+    xAxis: {
+      type: 'time',
+      min: domain[0],
+      max: domain[1],
+      axisLine: { show: false },
+      axisTick: { show: false },
+      splitLine: { show: false },
+      axisLabel: {
+        ...axisLabel,
+        hideOverlap: true,
+        showMinLabel: false,
+        showMaxLabel: false,
+        formatter: (time: number) => axisTime(time, days),
+      },
+      axisPointer: { label: { formatter: ({ value }) => stamp(Number(value)) } },
+    },
+    yAxis: {
+      type: 'value',
+      min: low,
+      max: high,
+      minInterval: 1,
+      splitNumber: 4,
+      axisLine: { show: false },
+      axisTick: { show: false },
+      splitLine: { lineStyle: { color: palette.border } },
+      axisLabel: { ...axisLabel, formatter: (value: number) => look.format(value) },
+      axisPointer: { label: { formatter: ({ value }) => look.format(Number(value)) } },
+    },
+    // `start` dan `end` sengaja tidak diisi: data baru tidak boleh mengembalikan zoom pengguna.
+    dataZoom: [
+      {
+        id: 'inside',
+        type: 'inside',
+        filterMode: 'none',
+        // Gulir biasa tetap menggulir halaman.
+        zoomOnMouseWheel: 'ctrl',
+        moveOnMouseWheel: false,
+        preventDefaultMouseMove: false,
+      },
+      {
+        id: 'slider',
+        type: 'slider',
+        filterMode: 'none',
+        height: 24,
+        bottom: 8,
+        borderColor: palette.border,
+        fillerColor: `${palette.rx}22`,
+        dataBackground: { lineStyle: { color: palette.muted, opacity: 0.5 }, areaStyle: { color: palette.muted, opacity: 0.1 } },
+        selectedDataBackground: { lineStyle: { color: palette.rx }, areaStyle: { color: palette.rx, opacity: 0.1 } },
+        handleStyle: { color: palette.surface, borderColor: palette.muted },
+        moveHandleStyle: { color: palette.muted, opacity: 0.4 },
+        textStyle: { color: palette.text, fontSize: 11 },
+        labelFormatter: (time: number) => dateTime(time),
+      },
+    ],
+    series: [rx, line('tx')],
+  }
+}
+
+interface Item {
+  seriesName?: string
+  color?: unknown
+  value?: unknown
+}
+
+/** Semua teks di sini milik aplikasi sendiri, bukan dari perangkat, jadi aman sebagai HTML. */
+function tooltip(items: Item[], look: Look): string {
+  const at = (item: Item | undefined, index: number): unknown =>
+    Array.isArray(item?.value) ? item.value[index] : undefined
+  const rows = items.map((item) => {
+    const value = at(item, 1)
+    const mark = `<span style="display:inline-block;width:12px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px;background:${String(item.color)}"></span>`
+    return `<div style="display:flex;justify-content:space-between;gap:16px"><span>${mark}${item.seriesName ?? ''}</span><b>${look.format(typeof value === 'number' ? value : null)}</b></div>`
+  })
+  return `<div style="margin-bottom:4px">${stamp(Number(at(items[0], 0)))}</div>${rows.join('')}`
+}

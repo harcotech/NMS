@@ -1,6 +1,10 @@
 import { SeriesCard } from '@/components/series-card'
 import type { Interface, InterfacePoint, Series } from '@/lib/api'
 import { bps, number } from '@/lib/format'
+import type { Look } from '@/lib/series-option'
+
+const LOOK: Look = { names: { rx: 'Masuk (RX)', tx: 'Keluar (TX)' }, format: bps }
+const pick = (p: InterfacePoint) => ({ rx: p.rx_bps, tx: p.tx_bps })
 
 export function TrafficChart({ iface, pollIntervalSec }: { iface: Interface; pollIntervalSec: number }) {
   return (
@@ -9,8 +13,8 @@ export function TrafficChart({ iface, pollIntervalSec }: { iface: Interface; pol
       url={`/interfaces/${iface.id}/metrics`}
       queryKey={['device', iface.device_id, 'traffic', iface.id]}
       pollIntervalSec={pollIntervalSec}
-      pick={(p) => ({ rx: p.rx_bps, tx: p.tx_bps })}
-      look={{ names: { rx: 'Masuk (RX)', tx: 'Keluar (TX)' }, format: bps }}
+      pick={pick}
+      look={LOOK}
       columns={[
         { label: 'RX', value: (p) => bps(p.rx_bps) },
         { label: 'TX', value: (p) => bps(p.tx_bps) },

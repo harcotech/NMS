@@ -10,9 +10,21 @@ import { Button } from '@/components/ui/button'
 import { api, fieldErrors, type InterfaceOptics, type OpticsPoint, type OpticsSnapshot } from '@/lib/api'
 import { usePermissions } from '@/lib/auth'
 import { ago, dbm, number } from '@/lib/format'
+import type { Limit, Look } from '@/lib/series-option'
 
 /** Redaman dibaca worker tiap 5 menit, atau tiap polling bila polling-nya lebih jarang. */
 const OPTICS_INTERVAL_SEC = 300
+
+const LOOK: Look = { names: { rx: 'Diterima (RX)', tx: 'Dikirim (TX)' }, format: dbm, floating: true }
+const pick = (p: OpticsPoint) => ({ rx: p.rx_power_dbm, tx: p.tx_power_dbm })
+const limits = ({ snapshot }: InterfaceOptics): Limit[] => [
+  ...(snapshot?.rx_warn_low_dbm != null
+    ? [{ value: snapshot.rx_warn_low_dbm, label: 'Batas peringatan RX', color: '#b7791f' }]
+    : []),
+  ...(snapshot?.rx_crit_low_dbm != null
+    ? [{ value: snapshot.rx_crit_low_dbm, label: 'Batas kritis RX', color: '#d03b3b', shade: true }]
+    : []),
+]
 
 export function OpticsCard({
   interfaceId,
@@ -31,8 +43,8 @@ export function OpticsCard({
       url={`/interfaces/${interfaceId}/optics`}
       queryKey={['device', deviceId, 'optics', interfaceId]}
       pollIntervalSec={Math.max(OPTICS_INTERVAL_SEC, pollIntervalSec)}
-      pick={(p) => ({ rx: p.rx_power_dbm, tx: p.tx_power_dbm })}
-      look={{ names: { rx: 'Diterima (RX)', tx: 'Dikirim (TX)' }, format: dbm, floating: true }}
+      pick={pick}
+      look={LOOK}
       columns={[
         { label: 'RX', value: (p) => dbm(p.rx_power_dbm) },
         { label: 'RX terlemah', value: (p) => dbm(p.rx_power_dbm_min) },
@@ -40,14 +52,7 @@ export function OpticsCard({
         { label: 'Suhu', value: (p) => unit(p.temperature_c, '°C') },
       ]}
       empty="Redaman dibaca setiap 5 menit dari SFP yang mendukung DOM/DDM."
-      limits={({ snapshot }) => [
-        ...(snapshot?.rx_warn_low_dbm != null
-          ? [{ value: snapshot.rx_warn_low_dbm, label: 'Batas peringatan RX', color: '#b7791f' }]
-          : []),
-        ...(snapshot?.rx_crit_low_dbm != null
-          ? [{ value: snapshot.rx_crit_low_dbm, label: 'Batas kritis RX', color: '#d03b3b' }]
-          : []),
-      ]}
+      limits={limits}
     >
       {({ snapshot }) => snapshot && <Snapshot data={snapshot} interfaceId={interfaceId} title={title} />}
     </SeriesCard>

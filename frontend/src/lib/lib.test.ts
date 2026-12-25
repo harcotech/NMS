@@ -9,6 +9,7 @@ import { bps, dateTime, dbm, duration, setTimeZone, stamp, uptime } from '@/lib/
 import { withDuration, worstFirst } from '@/lib/links'
 import { affected, parseEvent } from '@/lib/live'
 import { chartPoints, isolated } from '@/lib/series'
+import { bounds, seriesOption } from '@/lib/series-option'
 
 const session = (token: string): Session => ({
   access_token: token,
@@ -206,4 +207,71 @@ it('jalur bermasalah tampil lebih dulu', () => {
     ({ name, status, enabled }) as NetworkLink
   const links = [link('b', 'up'), link('a', 'up'), link('x', 'down', false), link('c', 'degraded'), link('d', 'down')]
   expect(worstFirst(links).map((l) => l.name)).toEqual(['d', 'c', 'a', 'b', 'x'])
+})
+
+describe('grafik', () => {
+  const at = Date.UTC(2026, 11, 25, 3)
+  const points = [
+    { time: at, rx: -21.4, tx: -3 },
+    { time: at + 60_000, rx: null, tx: null },
+    { time: at + 120_000, rx: -22, tx: -3.2 },
+  ]
+  const limits = [
+    { value: -24, label: 'Batas peringatan RX', color: '#b7791f' },
+    { value: -27.5, label: 'Batas kritis RX', color: '#d03b3b', shade: true },
+  ]
+  const palette = {
+    rx: '#111111',
+    tx: '#222222',
+    text: 'black',
+    muted: 'gray',
+    border: 'gray',
+    surface: 'white',
+    font: 'sans-serif',
+  }
+  const build = (given: typeof limits) =>
+    seriesOption({
+      points,
+      domain: [at, at + 120_000],
+      days: false,
+      look: { names: { rx: 'RX', tx: 'TX' }, format: dbm, floating: true },
+      limits: given,
+      palette,
+    })
+
+  it('memuat garis batas di dalam sumbu yang tidak dimulai dari nol', () => {
+    expect(bounds(points, limits)).toEqual([-29, -2])
+    expect(bounds(points, [])).toEqual([-23, -2])
+  })
+
+  it('memutus garis pada data kosong dan mengarsir hanya di bawah batas kritis', () => {
+    expect(build(limits)).toMatchObject({
+      yAxis: { min: -29, max: -2 },
+      series: [
+        {
+          connectNulls: false,
+          data: [{ value: [at, -21.4] }, { value: [at + 60_000, null] }, { value: [at + 120_000, -22] }],
+          markLine: { data: [{ yAxis: -24 }, { yAxis: -27.5 }] },
+          markArea: { data: [[{ yAxis: -27.5 }, { yAxis: -29 }]] },
+        },
+        { connectNulls: false },
+      ],
+    })
+  })
+
+  it('menghapus garis batas yang sudah dikosongkan', () => {
+    expect(build([])).toMatchObject({ series: [{ markLine: { data: [] }, markArea: { data: [] } }, {}] })
+  })
+
+  it('menulis waktu tooltip menurut zona waktu server', () => {
+    const { tooltip } = build(limits)
+    const formatter = (Array.isArray(tooltip) ? tooltip[0] : tooltip)?.formatter
+    const text = (formatter as unknown as (items: unknown) => string)([
+      { seriesName: 'RX', color: '#111111', value: [at, -21.4] },
+      { seriesName: 'TX', color: '#222222', value: [at, null] },
+    ])
+    expect(text).toContain('25 Des 10:00:00 WIB')
+    expect(text).toContain('<b>-21,4 dBm</b>')
+    expect(text).toContain('<b>-</b>')
+  })
 })

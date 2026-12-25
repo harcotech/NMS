@@ -1,7 +1,7 @@
 import { formatDistanceToNow } from 'date-fns'
 import { id } from 'date-fns/locale'
 
-import type { AlertStatus } from '@/lib/api'
+import type { AlertStatus, Device } from '@/lib/api'
 
 const NONE = '-'
 
@@ -81,10 +81,11 @@ export function stamp(value: Moment): string {
   return `${day} ${minute}:${second} ${zone}`
 }
 
-/** Label sumbu grafik. */
+/** Label sumbu grafik. Pergantian hari ditulis tanggalnya; rentang berhari-hari memuat keduanya. */
 export function axisTime(value: number, days: boolean): string {
   const { day, minute } = pieces(value)
-  return days ? day : minute
+  if (minute === '00:00') return day
+  return days ? `${day}\n${minute}` : minute
 }
 
 /** Dua satuan terbesar, misalnya `2 jam 5 menit`. */
@@ -103,6 +104,13 @@ export function duration(ms: number): string {
     .filter(([count]) => count > 0)
     .map(([count, unit]) => `${count} ${unit}`)
     .join(' ')
+}
+
+/** Port hanya ditulis bila bukan bawaan SNMP. */
+export function address(device: Pick<Device, 'hostname_or_ip' | 'snmp_port'>): string {
+  const { hostname_or_ip: host, snmp_port: port } = device
+  if (port === 161) return host
+  return host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`
 }
 
 export function dbm(value: number | null | undefined): string {

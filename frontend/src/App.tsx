@@ -19,7 +19,7 @@ import { PopsPage } from '@/pages/pops'
 import { ReportsPage } from '@/pages/reports'
 import { UsersPage } from '@/pages/users'
 
-// Pustaka grafik besar dan hanya dipakai di kedua halaman ini.
+// Jarang menjadi halaman pertama. Pustaka grafiknya dimuat terpisah lagi, di `series-card.tsx`.
 const OpticsPage = lazy(() => import('@/pages/optics').then((m) => ({ default: m.OpticsPage })))
 const DevicePage = lazy(() => import('@/pages/device').then((m) => ({ default: m.DevicePage })))
 

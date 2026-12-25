@@ -22,11 +22,6 @@ export function isolated(points: ChartPoint[], index: number, key: 'rx' | 'tx'):
   )
 }
 
-/** Label waktu yang tersebar rata; bawaan pustaka mengikuti letak data, bukan rentangnya. */
-export function timeTicks([from, to]: [number, number], count = 6): number[] {
-  return Array.from({ length: count }, (_, i) => from + ((to - from) * i) / (count - 1))
-}
-
 /**
  * Siapkan titik grafik. Bila sampel hilang lebih lama dari yang wajar untuk interval polling,
  * sisipkan titik kosong supaya garis terputus, bukan menyambung seolah ada data.
