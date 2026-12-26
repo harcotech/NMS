@@ -8,7 +8,9 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 - `Authorization: Bearer <access_token>`, berlaku 15 menit.
 - Refresh token hanya ada di cookie `HttpOnly` dan diganti setiap kali dipakai. Token yang dipakai dua kali menutup
   semua sesi user itu, jadi klien tidak boleh menukar token yang sama secara bersamaan.
-- Role: `viewer` (melihat), `operator` (mengelola pemantauan dan alert), `admin` (semua).
+- Role: `technician` (hanya dashboard teknisi), `viewer` (melihat), `operator` (mengelola pemantauan dan alert), `admin` (semua).
+- `technician` hanya diterima di `GET /auth/me`, `POST /auth/ws-ticket`, `GET /dashboard/summary`, `GET /dashboard/devices`,
+  `GET /links`, `GET /alerts`, `GET /optics`, dan `GET /devices/{id}/interfaces`. Selain itu 403, walau tertulis "semua" di bawah.
 
 | Endpoint | Role | Keterangan |
 | --- | --- | --- |
@@ -47,6 +49,7 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `GET /optics` | semua | semua port ber-SFP, yang bermasalah lebih dulu; `status`, `pop_id`, `search`, `limit`, `offset` |
 | `GET /logs` | semua | log semua perangkat, lihat Log |
 | `GET /dashboard/summary` | semua | lihat Ringkasan dashboard |
+| `GET /dashboard/devices` | semua | perangkat aktif: nama, POP, dan status, tanpa alamat atau SNMP |
 | `GET /reports/availability` | semua | `from`, `to`; ketersediaan dan jumlah gangguan tiap perangkat |
 | `GET /alerts` | semua | `status`, `severity`, `device_id`, `limit`, `offset` |
 | `POST /alerts/{id}/acknowledge` | operator | |

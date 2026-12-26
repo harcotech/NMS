@@ -104,6 +104,7 @@ pub fn router(state: AppState, cors: CorsLayer) -> Router {
             get(monitoring::interface_metrics),
         )
         .route("/dashboard/summary", get(monitoring::summary))
+        .route("/dashboard/devices", get(monitoring::board_devices))
         .route("/reports/availability", get(reports::availability))
         .route("/alerts", get(alerts::list))
         .route("/alerts/{id}/acknowledge", post(alerts::acknowledge))

@@ -10,6 +10,14 @@ export function withDuration(events: LinkEvent[], now: number): (LinkEvent & { m
 
 const ORDER: Record<NetworkLink['status'], number> = { down: 0, degraded: 1, unknown: 2, up: 3 }
 
+/** Warna tepi kartu jalur. */
+export const EDGE: Record<NetworkLink['status'], string> = {
+  up: 'border-l-[#0ca30c]',
+  degraded: 'border-l-[#d99a00]',
+  down: 'border-l-[#d03b3b]',
+  unknown: 'border-l-slate-400',
+}
+
 /** Yang bermasalah lebih dulu; jalur nonaktif paling akhir. */
 export function worstFirst(links: NetworkLink[]): NetworkLink[] {
   const rank = (link: NetworkLink) => (link.enabled ? ORDER[link.status] : 4)

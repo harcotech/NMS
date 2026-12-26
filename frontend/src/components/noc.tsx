@@ -7,7 +7,7 @@ import { MaintenanceBadge, PathBadge, PopBadge } from '@/components/status'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { api, type Device, fetchAll, type NetworkLink, type Summary } from '@/lib/api'
 import { ago, duration, stamp } from '@/lib/format'
-import { worstFirst } from '@/lib/links'
+import { EDGE, worstFirst } from '@/lib/links'
 import { useTicker } from '@/lib/live'
 import { useNow } from '@/lib/now'
 
@@ -15,13 +15,6 @@ const MAX_CARDS = 12
 
 function useAllLinks() {
   return useQuery({ queryKey: ['links', 'all'], queryFn: () => fetchAll<NetworkLink>('/links') })
-}
-
-const EDGE: Record<NetworkLink['status'], string> = {
-  up: 'border-l-[#0ca30c]',
-  degraded: 'border-l-[#d99a00]',
-  down: 'border-l-[#d03b3b]',
-  unknown: 'border-l-slate-400',
 }
 
 /** Satu kartu per jalur, yang bermasalah lebih dulu. */

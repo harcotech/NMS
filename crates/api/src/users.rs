@@ -22,6 +22,8 @@ pub enum Role {
     Admin,
     Operator,
     Viewer,
+    /// Hanya halaman dashboard teknisi; lihat `auth::technician_may`.
+    Technician,
 }
 
 /// Tanpa `password_hash`: kolom itu tidak pernah keluar dari DB lewat API.

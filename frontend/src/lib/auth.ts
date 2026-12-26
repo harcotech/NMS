@@ -23,5 +23,10 @@ export const useAuth = create<AuthState>()((set) => ({
 /** Hanya untuk tampilan; server tetap memeriksa setiap permintaan. */
 export function usePermissions() {
   const role = useAuth((s) => s.user?.role)
-  return { admin: role === 'admin', operate: role === 'admin' || role === 'operator' }
+  return {
+    admin: role === 'admin',
+    operate: role === 'admin' || role === 'operator',
+    /** Hanya mendapat `TechnicianPage`. */
+    technician: role === 'technician',
+  }
 }

@@ -30,7 +30,8 @@ import { dateTime } from '@/lib/format'
 
 const LIMIT = 25
 const ROLES: { value: Role; label: string }[] = [
-  { value: 'viewer', label: 'Viewer (hanya melihat)' },
+  { value: 'technician', label: 'Teknisi (hanya dashboard)' },
+  { value: 'viewer', label: 'Viewer (melihat semua menu)' },
   { value: 'operator', label: 'Operator (kelola pemantauan dan alert)' },
   { value: 'admin', label: 'Admin (akses penuh)' },
 ]

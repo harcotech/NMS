@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { lazy, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 
 import { Layout } from '@/components/layout'
@@ -22,6 +22,7 @@ import { UsersPage } from '@/pages/users'
 // Jarang menjadi halaman pertama. Pustaka grafiknya dimuat terpisah lagi, di `series-card.tsx`.
 const OpticsPage = lazy(() => import('@/pages/optics').then((m) => ({ default: m.OpticsPage })))
 const VpnPage = lazy(() => import('@/pages/vpn').then((m) => ({ default: m.VpnPage })))
+const TechnicianPage = lazy(() => import('@/pages/technician').then((m) => ({ default: m.TechnicianPage })))
 const UpdatePage = lazy(() => import('@/pages/update').then((m) => ({ default: m.UpdatePage })))
 const DevicePage = lazy(() => import('@/pages/device').then((m) => ({ default: m.DevicePage })))
 
@@ -52,7 +53,16 @@ export default function App() {
 
 function SignedIn() {
   const [client] = useState(createQueryClient)
-  const { admin, operate } = usePermissions()
+  const { admin, operate, technician } = usePermissions()
+  if (technician) {
+    return (
+      <QueryClientProvider client={client}>
+        <Suspense fallback={<p role="status">Memuat...</p>}>
+          <TechnicianPage />
+        </Suspense>
+      </QueryClientProvider>
+    )
+  }
   return (
     <QueryClientProvider client={client}>
       <BrowserRouter>

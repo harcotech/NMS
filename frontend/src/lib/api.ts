@@ -4,7 +4,7 @@ import { useAuth } from '@/lib/auth'
 
 // Tipe mengikuti kontrak di Docs/api.md.
 
-export type Role = 'admin' | 'operator' | 'viewer'
+export type Role = 'admin' | 'operator' | 'viewer' | 'technician'
 export type DeviceStatus = 'unknown' | 'up' | 'down'
 export type Severity = 'info' | 'warning' | 'critical'
 export type AlertStatus = 'open' | 'acknowledged' | 'resolved'
@@ -180,6 +180,16 @@ export interface Interface {
 export type OpticalStatus = 'ok' | 'warning' | 'critical' | 'unknown'
 
 /** Nilai `null` berarti tidak dilaporkan perangkat. */
+/** Tanpa alamat dan pengaturan SNMP, karena juga dibaca teknisi. */
+export interface BoardDevice {
+  id: string
+  name: string
+  pop_name: string | null
+  status: DeviceStatus
+  last_seen_at: string | null
+  maintenance_until: string | null
+}
+
 export interface OpticsSnapshot {
   status: OpticalStatus
   sfp_vendor: string | null

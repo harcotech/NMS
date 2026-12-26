@@ -120,7 +120,7 @@ function NotificationTrouble({ data }: { data: Summary['notifications'] }) {
 }
 
 /** Tanpa worker, tidak ada polling: semua status di halaman berhenti berubah. */
-function WorkerTrouble({ system }: { system: Summary['system'] }) {
+export function WorkerTrouble({ system }: { system: Summary['system'] }) {
   const worker = system.find((part) => part.component === 'worker')
   if (!worker || worker.status === 'ok') return null
   return (
@@ -199,7 +199,7 @@ const TONE = {
   bad: 'bg-red-100 text-red-800 dark:bg-red-400/15 dark:text-red-300',
 }
 
-function Kpis({ data }: { data: Summary }) {
+export function Kpis({ data }: { data: Summary }) {
   const { devices, links, optical_warnings: optics, active_alerts: alerts, traffic } = data
   const other = [
     devices.unknown > 0 && `${devices.unknown} belum diketahui`,

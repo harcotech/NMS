@@ -143,6 +143,37 @@ macro_rules! fresh_samples {
     };
 }
 
+#[derive(Serialize, sqlx::FromRow)]
+pub struct BoardDevice {
+    id: Uuid,
+    name: String,
+    pop_name: Option<String>,
+    status: String,
+    #[serde(with = "time::serde::rfc3339::option")]
+    last_seen_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    maintenance_until: Option<OffsetDateTime>,
+}
+
+/// Perangkat aktif tanpa alamat maupun pengaturan SNMP, yang bermasalah lebih dulu.
+pub async fn board_devices(
+    _: CurrentUser,
+    State(state): State<AppState>,
+) -> ApiResult<Json<Vec<BoardDevice>>> {
+    Ok(Json(
+        sqlx::query_as(
+            "SELECT d.id, d.name, p.name AS pop_name, d.status, d.last_seen_at,
+                    CASE WHEN d.maintenance_until > now() THEN d.maintenance_until END
+                        AS maintenance_until
+             FROM devices d LEFT JOIN pops p ON p.id = d.pop_id
+             WHERE d.enabled
+             ORDER BY array_position(ARRAY['down', 'unknown', 'up'], d.status), lower(d.name), d.id",
+        )
+        .fetch_all(&state.db)
+        .await?,
+    ))
+}
+
 pub async fn summary(_: CurrentUser, State(state): State<AppState>) -> ApiResult<Json<Summary>> {
     let devices = sqlx::query_as(
         "SELECT count(*) AS total,

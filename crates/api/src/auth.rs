@@ -3,9 +3,9 @@
 use std::time::Duration;
 
 use axum::Json;
-use axum::extract::{FromRequestParts, Request, State};
+use axum::extract::{FromRequestParts, MatchedPath, Request, State};
 use axum::http::request::Parts;
-use axum::http::{StatusCode, header};
+use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use axum_extra::extract::CookieJar;
@@ -107,6 +107,24 @@ pub struct CurrentUser {
     pub role: Role,
 }
 
+/// Yang dibutuhkan dashboard teknisi. Route lain, termasuk yang ditambahkan nanti, ditolak. Jangan memasukkan
+/// endpoint yang memuat alamat IP, akun SNMP, atau log perangkat.
+fn technician_may(method: &Method, path: &str) -> bool {
+    matches!(
+        (method.as_str(), path),
+        (
+            "GET",
+            "/api/v1/auth/me"
+                | "/api/v1/dashboard/summary"
+                | "/api/v1/dashboard/devices"
+                | "/api/v1/links"
+                | "/api/v1/alerts"
+                | "/api/v1/optics"
+                | "/api/v1/devices/{id}/interfaces"
+        ) | ("POST", "/api/v1/auth/ws-ticket")
+    )
+}
+
 /// Middleware untuk semua route yang butuh login.
 pub async fn require_login(
     State(state): State<AppState>,
@@ -126,6 +144,14 @@ pub async fn require_login(
             .fetch_optional(&state.db)
             .await?
             .ok_or(ApiError::Unauthorized)?;
+    if user.role == Role::Technician
+        && !request
+            .extensions()
+            .get::<MatchedPath>()
+            .is_some_and(|path| technician_may(request.method(), path.as_str()))
+    {
+        return Err(ApiError::Forbidden);
+    }
     request.extensions_mut().insert(user);
     Ok(next.run(request).await)
 }
@@ -155,7 +181,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Admin {
         let user = CurrentUser::from_request_parts(parts, state).await?;
         match user.role {
             Role::Admin => Ok(Self(user)),
-            Role::Operator | Role::Viewer => Err(ApiError::Forbidden),
+            Role::Operator | Role::Viewer | Role::Technician => Err(ApiError::Forbidden),
         }
     }
 }
@@ -167,7 +193,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Operator {
         let user = CurrentUser::from_request_parts(parts, state).await?;
         match user.role {
             Role::Admin | Role::Operator => Ok(Self(user)),
-            Role::Viewer => Err(ApiError::Forbidden),
+            Role::Viewer | Role::Technician => Err(ApiError::Forbidden),
         }
     }
 }

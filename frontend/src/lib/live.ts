@@ -5,6 +5,11 @@ import { create } from 'zustand'
 import { api, type DeviceStatus, type NetworkLink } from '@/lib/api'
 
 export type LiveStatus = 'connecting' | 'open' | 'closed'
+export const LIVE: Record<LiveStatus, string> = {
+  connecting: 'Menyambung...',
+  open: 'Langsung',
+  closed: 'Terputus',
+}
 
 export const useLive = create<{ status: LiveStatus }>()(() => ({ status: 'connecting' }))
 

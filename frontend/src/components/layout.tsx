@@ -27,7 +27,7 @@ import { api } from '@/lib/api'
 import { useAuth, usePermissions } from '@/lib/auth'
 import { useSummary } from '@/lib/summary'
 import { useUpdate } from '@/lib/update'
-import { type LiveStatus, useLive, useLiveUpdates } from '@/lib/live'
+import { LIVE, useLive, useLiveUpdates } from '@/lib/live'
 
 const LINKS = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
@@ -43,12 +43,6 @@ const LINKS = [
   { to: '/users', label: 'Pengguna', icon: Users, needs: 'admin' },
   { to: '/update', label: 'Pembaruan', icon: Download, needs: 'admin' },
 ] as const satisfies readonly { to: string; label: string; icon: LucideIcon; needs?: 'admin' | 'operate' }[]
-
-const LIVE: Record<LiveStatus, string> = {
-  connecting: 'Menyambung...',
-  open: 'Langsung',
-  closed: 'Terputus',
-}
 
 export function Layout() {
   useLiveUpdates(useQueryClient())
