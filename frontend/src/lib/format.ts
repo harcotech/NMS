@@ -87,6 +87,47 @@ export function stamp(value: Moment): string {
   return `${day} ${minute}:${second} ${zone}`
 }
 
+function wallClock(value: string | number | Date): number[] {
+  const { timeZone } = formatter.resolvedOptions()
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(value))
+  const get = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((p) => p.type === type)?.value)
+  return [get('year'), get('month'), get('day'), get('hour'), get('minute'), get('second')]
+}
+
+/** Untuk CSV: `2026-12-25 10:15`, jam server, bisa diurutkan dan dibaca aplikasi spreadsheet. */
+export function sortable(value: string | number | Date): string {
+  const [year, ...rest] = wallClock(value)
+  const [month, day, hour, minute] = rest.map((part) => String(part).padStart(2, '0'))
+  return `${year}-${month}-${day} ${hour}:${minute}`
+}
+
+/** Singkatan zona server saat itu, misalnya `WIB`. */
+export function zoneName(value: string | number): string {
+  return pieces(value).zone
+}
+
+/** Tanggal 1 pukul 00.00 di zona server, `back` bulan sebelum `now`. */
+export function monthStart(now: Date, back = 0): Date {
+  const [year = 0, month = 1] = wallClock(now)
+  const wall = Date.UTC(year, month - 1 - back, 1)
+  let at = wall
+  // Selisih ke UTC bisa berbeda di sekitar pergantian jam musim panas, jadi dihitung dua kali.
+  for (let pass = 0; pass < 2; pass += 1) {
+    const [y = 0, m = 1, d = 1, hour = 0, minute = 0, second = 0] = wallClock(at)
+    at += wall - Date.UTC(y, m - 1, d, hour, minute, second)
+  }
+  return new Date(at)
+}
+
 /** Label sumbu grafik. Pergantian hari ditulis tanggalnya; rentang berhari-hari memuat keduanya. */
 export function axisTime(value: number, days: boolean): string {
   const { day, minute } = pieces(value)

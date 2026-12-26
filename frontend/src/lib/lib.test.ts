@@ -5,9 +5,10 @@ import { api, type Device, type InterfacePoint, refresh, type Session, type Link
 import { useAuth } from '@/lib/auth'
 import { toCsv } from '@/lib/csv'
 import { createPayload, initialForm, updatePayload } from '@/lib/device-form'
-import { bps, dateTime, dbm, duration, setTimeZone, stamp, uptime } from '@/lib/format'
+import { bps, dateTime, dbm, duration, setTimeZone, sortable, stamp, uptime } from '@/lib/format'
 import { withDuration, worstFirst } from '@/lib/links'
 import { affected, parseEvent } from '@/lib/live'
+import { range } from '@/lib/period'
 import { chartPoints, isolated } from '@/lib/series'
 import { bounds, seriesOption } from '@/lib/series-option'
 
@@ -170,6 +171,42 @@ describe('polling 60 detik dalam bucket satu menit', () => {
     for (let phase = 0; phase < 60; phase++) {
       expect(gaps(samples(phase).filter((_, i) => i < 50 || i > 52))).toBe(1)
     }
+  })
+})
+
+describe('periode laporan memakai zona server', () => {
+  const bounds = (zone: string, period: 'month' | 'last-month', now: string) => {
+    setTimeZone(zone)
+    const { from, to } = range(period, new Date(now))
+    setTimeZone('Asia/Jakarta')
+    return [from.toISOString(), to.toISOString()]
+  }
+
+  it('bulan berganti menurut WIB, bukan UTC atau jam browser', () => {
+    // 31 Des 18.30 UTC sudah 1 Jan 01.30 WIB.
+    expect(bounds('Asia/Jakarta', 'month', '2026-12-31T18:30:00Z')).toEqual([
+      '2026-12-31T17:00:00.000Z',
+      '2026-12-31T18:30:00.000Z',
+    ])
+    expect(bounds('Asia/Jakarta', 'last-month', '2026-12-31T18:30:00Z')).toEqual([
+      '2026-11-30T17:00:00.000Z',
+      '2026-12-31T17:00:00.000Z',
+    ])
+    expect(bounds('Asia/Jakarta', 'last-month', '2026-12-31T16:59:59Z')).toEqual([
+      '2026-10-31T17:00:00.000Z',
+      '2026-11-30T17:00:00.000Z',
+    ])
+  })
+
+  it('tetap tengah malam saat selisih UTC berubah di dalam bulan', () => {
+    expect(bounds('America/New_York', 'last-month', '2026-04-10T12:00:00Z')).toEqual([
+      '2026-03-01T05:00:00.000Z',
+      '2026-04-01T04:00:00.000Z',
+    ])
+  })
+
+  it('jam di CSV sama dengan jam server', () => {
+    expect(sortable('2026-12-24T17:05:00Z')).toBe('2026-12-25 00:05')
   })
 })
 
