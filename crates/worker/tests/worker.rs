@@ -242,6 +242,73 @@ async fn interface_alerts(db: PgPool) -> AnyResult<()> {
     Ok(())
 }
 
+/// Sesi `-1` MikroTik adalah sambungan ulang bila muncul saat sesi lamanya hilang, bukan bila memang user lain.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_second_session_replaces_the_first(db: PgPool) -> AnyResult<()> {
+    let tunnel = |mib: &Mib, index, name: &str| {
+        mib.set(
+            &[31, 1, 1, 1, 1, index],
+            Value::OctetString(name.to_owned().into()),
+        );
+        mib.set(&[2, 2, 1, 2, index], Value::OctetString("l2tp".into()));
+        mib.set(&[2, 2, 1, 7, index], Value::Integer(1));
+        mib.set(&[2, 2, 1, 8, index], Value::Integer(1));
+    };
+    let mib = Mib::switch();
+    tunnel(&mib, 20, "<l2tp-kantor>");
+    // Dua user yang memang bernama mirip.
+    tunnel(&mib, 30, "<l2tp-pop>");
+    tunnel(&mib, 31, "<l2tp-pop-1>");
+    let agent = agent(&mib, 0)?;
+    let mut f = Fixture::new(&db, agent.port).await?;
+    f.poll().await?;
+    let long_ago = "UPDATE interfaces SET appeared_at = now() - interval '1 day'";
+    sqlx::query(long_ago).execute(&db).await?;
+    let open = async || -> AnyResult<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT i.if_name FROM alerts a JOIN interfaces i ON i.id = a.interface_id
+             WHERE a.status = 'open' ORDER BY 1",
+        )
+        .fetch_all(&db)
+        .await?)
+    };
+
+    // Sesi kedua muncul lebih dulu, baru sesi lamanya ditutup.
+    tunnel(&mib, 21, "<l2tp-kantor-1>");
+    f.poll().await?;
+    mib.remove_port(20);
+    f.poll().await?;
+    f.poll().await?;
+    assert!(open().await?.is_empty());
+    // Benar-benar putus, lalu kembali dengan nama asalnya.
+    mib.remove_port(21);
+    f.poll().await?;
+    assert_eq!(open().await?, ["<l2tp-kantor-1>"]);
+    tunnel(&mib, 22, "<l2tp-kantor>");
+    f.poll().await?;
+    assert!(open().await?.is_empty());
+    // Keduanya berganti di antara dua polling, dan alert yang telanjur ada ikut selesai.
+    mib.remove_port(22);
+    f.poll().await?;
+    assert_eq!(open().await?, ["<l2tp-kantor>"]);
+    tunnel(&mib, 23, "<l2tp-kantor-1>");
+    f.poll().await?;
+    assert!(open().await?.is_empty());
+
+    // User lain: putusnya satu tidak ditutupi yang lain, juga setelah router menyala ulang.
+    mib.remove_port(30);
+    f.poll().await?;
+    assert_eq!(open().await?, ["<l2tp-pop>"]);
+    tunnel(&mib, 40, "<l2tp-pop>");
+    f.poll().await?;
+    mib.remove_port(40);
+    mib.remove_port(31);
+    tunnel(&mib, 41, "<l2tp-pop-1>");
+    f.poll().await?;
+    assert_eq!(open().await?, ["<l2tp-pop>"]);
+    Ok(())
+}
+
 /// VPN MikroTik: interface dihapus saat putus, lalu dibuat lagi dengan nama sama dan ifIndex baru.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_vanished_interface_alerts_until_it_returns(db: PgPool) -> AnyResult<()> {

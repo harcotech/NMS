@@ -110,6 +110,15 @@ async fn replaced_interfaces_are_hidden_unless_linked(db: PgPool) -> TestResult 
     .bind(device)
     .execute(&app.db)
     .await?;
+    // <l2tp-x-1> dikenali worker sebagai pengganti <l2tp-x>; <c-1> bukan pengganti <c>.
+    sqlx::query(
+        "INSERT INTO interfaces (device_id, if_index, if_name, oper_status, session_name)
+         VALUES ($1, 50, '<l2tp-x>', 6, NULL), ($1, 51, '<l2tp-x-1>', 1, '<l2tp-x>'),
+                ($1, 60, '<c>', 6, NULL), ($1, 61, '<c-1>', 1, NULL)",
+    )
+    .bind(device)
+    .execute(&app.db)
+    .await?;
     let path = format!("/devices/{device}/interfaces");
     let list = async |query: &str| -> common::AnyResult<(Vec<i64>, Value, Value)> {
         let reply = app
@@ -125,11 +134,11 @@ async fn replaced_interfaces_are_hidden_unless_linked(db: PgPool) -> TestResult 
             reply.json["hidden"].clone(),
         ))
     };
-    let shown = vec![1, 2, 12, 21, 30, 40, 41];
-    assert_eq!(list("").await?, (shown, json!(7), json!(3)));
+    let shown = vec![1, 2, 12, 21, 30, 40, 41, 51, 60, 61];
+    assert_eq!(list("").await?, (shown, json!(10), json!(4)));
     assert_eq!(list("?limit=2&offset=2").await?.0, [12, 21]);
     let all = list("?include_inactive=true").await?;
-    assert_eq!((all.0.len(), all.1, all.2), (10, json!(10), json!(0)));
+    assert_eq!((all.0.len(), all.1, all.2), (14, json!(14), json!(0)));
 
     // Dipakai jalur: selalu tampil.
     sqlx::query(
@@ -146,7 +155,10 @@ async fn replaced_interfaces_are_hidden_unless_linked(db: PgPool) -> TestResult 
     .bind(device)
     .execute(&app.db)
     .await?;
-    assert_eq!(list("").await?.0, [1, 2, 10, 12, 21, 30, 40, 41]);
+    assert_eq!(
+        list("").await?.0,
+        [1, 2, 10, 12, 21, 30, 40, 41, 51, 60, 61]
+    );
     Ok(())
 }
 

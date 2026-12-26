@@ -269,6 +269,7 @@ async fn interfaces(
     .bind(NOT_PRESENT)
     .execute(&mut *tx)
     .await?;
+    link_sessions(tx, target.id).await?;
 
     let mut metrics = Metrics::default();
     let mut raised = Vec::new();
@@ -361,7 +362,8 @@ async fn missing(
            AND NOT EXISTS (
                SELECT FROM interfaces n
                WHERE n.device_id = i.device_id AND n.id <> i.id
-                 AND coalesce(n.if_name, n.if_descr) = coalesce(i.if_name, i.if_descr)
+                 AND coalesce(n.session_name, n.if_name, n.if_descr)
+                     = coalesce(i.session_name, i.if_name, i.if_descr)
                  AND (n.oper_status IS DISTINCT FROM $3
                       OR (coalesce(n.last_seen_at, '-infinity'), n.if_index)
                          > (coalesce(i.last_seen_at, '-infinity'), i.if_index)))",
@@ -454,13 +456,19 @@ async fn upsert(
     let rows: Vec<(i32, Uuid, bool)> = sqlx::query_as(
         "INSERT INTO interfaces (device_id, if_index, if_name, if_descr, if_alias, mac_address,
                                  speed_bps, admin_status, oper_status, last_seen_at,
-                                 status_read_at, is_monitored)
+                                 status_read_at, is_monitored, session_name, appeared_at)
          SELECT $1, i, name, descr, alias, mac::macaddr, speed, admin, oper, $2, read_at,
                 coalesce((SELECT old.is_monitored FROM interfaces old
                           WHERE old.device_id = $1 AND NOT old.if_index = ANY($3)
-                            AND coalesce(old.if_name, old.if_descr) = coalesce(name, descr)
+                            AND coalesce(old.session_name, old.if_name, old.if_descr)
+                                = coalesce(name, descr)
                           ORDER BY old.last_seen_at DESC NULLS LAST, old.if_index DESC LIMIT 1),
-                         true)
+                         true),
+                (SELECT old.session_name FROM interfaces old
+                 WHERE old.device_id = $1 AND old.session_name IS NOT NULL
+                   AND coalesce(old.if_name, old.if_descr) = coalesce(name, descr)
+                 ORDER BY old.last_seen_at DESC NULLS LAST, old.if_index DESC LIMIT 1),
+                $2
          FROM unnest($3::int[], $4::text[], $5::text[], $6::text[], $7::text[], $8::bigint[],
                      $9::smallint[], $10::smallint[], $11::timestamptz[])
               AS t (i, name, descr, alias, mac, speed, admin, oper, read_at)
@@ -470,6 +478,16 @@ async fn upsert(
              speed_bps = excluded.speed_bps, admin_status = excluded.admin_status,
              oper_status = excluded.oper_status, last_seen_at = excluded.last_seen_at,
              status_read_at = excluded.status_read_at,
+             -- ifIndex yang dipakai ulang untuk interface lain, mis. setelah router menyala ulang.
+             session_name = CASE
+                 WHEN coalesce(interfaces.if_name, interfaces.if_descr)
+                      IS DISTINCT FROM coalesce(excluded.if_name, excluded.if_descr)
+                 THEN excluded.session_name ELSE interfaces.session_name END,
+             appeared_at = CASE
+                 WHEN interfaces.oper_status = 6
+                      OR coalesce(interfaces.if_name, interfaces.if_descr)
+                         IS DISTINCT FROM coalesce(excluded.if_name, excluded.if_descr)
+                 THEN excluded.appeared_at ELSE interfaces.appeared_at END,
              last_state_change_at = CASE
                  WHEN interfaces.oper_status IS DISTINCT FROM excluded.oper_status
                  THEN excluded.status_read_at ELSE interfaces.last_state_change_at END
@@ -564,6 +582,9 @@ pub async fn save_port(
             oper_status: oper,
             ..InterfaceSample::default()
         };
+        if oper == Some(NOT_PRESENT) {
+            link_sessions(&mut tx, device_id).await?;
+        }
         let gone = oper == Some(NOT_PRESENT) && is_replaced(&mut tx, port).await?;
         // Harus di sini: polling berikutnya tidak lagi melihat perubahannya.
         let judged = evaluate(target, rules, port, &sample, before, Rates::default())
@@ -591,11 +612,43 @@ pub async fn save_port(
 }
 
 /// Ada interface lain bernama sama di perangkat ini yang masih ada.
+/// Kenali `<l2tp-NAMA-1>` sebagai pengganti `<l2tp-NAMA>` yang baru hilang. MikroTik memberi akhiran itu bila user
+/// yang sama tersambung lagi sebelum sesi lamanya ditutup. User lain bisa saja memang bernama `NAMA-1`, jadi sesi
+/// itu harus muncul di sekitar waktu sesi lama hilang, dan bukan sambungan ulang dari `NAMA-1` yang sudah ada.
+async fn link_sessions(tx: &mut PgConnection, device: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE interfaces n SET session_name = m.session, is_monitored = m.is_monitored
+         FROM (SELECT DISTINCT ON (n.id) n.id, o.is_monitored,
+                      coalesce(o.session_name, o.if_name, o.if_descr) AS session
+               FROM interfaces n JOIN interfaces o
+                 ON o.device_id = n.device_id AND o.id <> n.id AND o.oper_status = $2
+                AND coalesce(o.session_name, o.if_name, o.if_descr)
+                    = regexp_replace(coalesce(n.if_name, n.if_descr), '-[0-9]+>$', '>')
+                AND n.appeared_at BETWEEN o.last_seen_at - interval '10 minutes'
+                    AND greatest(o.last_seen_at, o.last_state_change_at) + interval '10 minutes'
+               WHERE n.device_id = $1 AND n.session_name IS NULL
+                 AND coalesce(n.if_name, n.if_descr) ~ '^<.+-[0-9]+>$'
+                 AND NOT EXISTS (
+                     SELECT FROM interfaces p
+                     WHERE p.device_id = n.device_id AND p.id <> n.id AND p.session_name IS NULL
+                       AND coalesce(p.if_name, p.if_descr) = coalesce(n.if_name, n.if_descr)
+                       AND p.last_seen_at > o.last_seen_at - interval '10 minutes')
+               ORDER BY n.id, o.last_seen_at DESC) m
+         WHERE n.id = m.id",
+    )
+    .bind(device)
+    .bind(NOT_PRESENT)
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
 async fn is_replaced(tx: &mut PgConnection, port: Uuid) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM interfaces old JOIN interfaces n ON n.device_id = old.device_id
              AND n.id <> old.id AND n.oper_status IS DISTINCT FROM $2
-             AND coalesce(n.if_name, n.if_descr) = coalesce(old.if_name, old.if_descr)
+             AND coalesce(n.session_name, n.if_name, n.if_descr)
+                 = coalesce(old.session_name, old.if_name, old.if_descr)
          WHERE old.id = $1)",
     )
     .bind(port)

@@ -199,8 +199,8 @@ impl Dispatcher {
              UNION ALL
              SELECT c.id, a.id, a.rule_type, a.severity, a.message, a.triggered_at, a.resolved_at,
                     EXISTS (SELECT FROM interfaces i JOIN interfaces n ON n.device_id = i.device_id
-                              AND (n.id = i.id OR coalesce(n.if_name, n.if_descr)
-                                                  = coalesce(i.if_name, i.if_descr))
+                              AND (n.id = i.id OR coalesce(n.session_name, n.if_name, n.if_descr)
+                                                  = coalesce(i.session_name, i.if_name, i.if_descr))
                             WHERE i.id = a.interface_id AND n.oper_status = 1)
              FROM audible a CROSS JOIN notification_channels c
              WHERE c.enabled AND a.status = 'resolved'
