@@ -8,6 +8,7 @@ import { OpticsCard } from '@/components/optics-card'
 import { ALL, PopFilter } from '@/components/pop-filter'
 import { EmptyState, QueryView } from '@/components/states'
 import { LinkBadge, OpticalBadge } from '@/components/status'
+import { TimeBar } from '@/components/time-bar'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import {
@@ -21,6 +22,7 @@ import {
 import { api, type OpticalStatus, type OpticsPort, type Page } from '@/lib/api'
 import { useDebounced } from '@/lib/debounce'
 import { dbm, number } from '@/lib/format'
+import { useTimeRange } from '@/lib/time-range'
 
 const LIMIT = 25
 const STATUSES: { value: OpticalStatus | 'all'; label: string }[] = [
@@ -37,6 +39,7 @@ export function OpticsPage() {
   const [pop, setPop] = useState(ALL)
   const [offset, setOffset] = useState(0)
   const [selected, setSelected] = useState<string>()
+  const time = useTimeRange()
   const term = useDebounced(search.trim())
   const query = useQuery({
     queryKey: ['optics', term, status, pop, offset],
@@ -106,12 +109,14 @@ export function OpticsPage() {
           const current = items.find((p) => p.interface_id === selected) ?? items[0]!
           return (
             <>
+              <TimeBar time={time} />
               <OpticsCard
                 key={current.interface_id}
                 interfaceId={current.interface_id}
                 deviceId={current.device_id}
                 title={`${current.device_name} ${portName(current)}`}
                 pollIntervalSec={current.poll_interval_sec}
+                time={time}
               />
               <Card className="py-0">
                 <Table>

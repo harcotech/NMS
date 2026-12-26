@@ -9,8 +9,9 @@ import {
 } from 'echarts/components'
 import { type EChartsType, init, use as register } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
-import { useEffect, useRef } from 'react'
+import { type Ref, useEffect, useImperativeHandle, useRef } from 'react'
 
+import { nearest } from '@/lib/series'
 import type { ChartOption, Palette } from '@/lib/series-option'
 import { useTheme } from '@/lib/theme'
 
@@ -24,6 +25,39 @@ register([
   DataZoomComponent,
   CanvasRenderer,
 ])
+
+/**
+ * Semua grafik di halaman, dengan waktu tiap titiknya. Crosshair dan zoom grafik yang sedang dipakai diikuti grafik lain.
+ * `echarts.connect` tidak dipakai karena mencocokkan nomor urut titik, padahal jarak titik trafik dan redaman berbeda.
+ */
+const charts = new Map<EChartsType, number[]>()
+let active: EChartsType | undefined
+
+function follow(source: EChartsType, action: (times: number[]) => Record<string, unknown>) {
+  if (source !== active) return
+  for (const [chart, times] of charts) {
+    if (chart !== source) chart.dispatchAction({ type: 'updateAxisPointer', ...action(times) })
+  }
+}
+
+function share(source: EChartsType) {
+  source.on('updateAxisPointer', (event) => {
+    const { axesInfo } = event as { axesInfo?: { axisDim: string; value: number }[] }
+    const x = axesInfo?.find((axis) => axis.axisDim === 'x')
+    follow(source, (times) =>
+      x ? { seriesIndex: 0, dataIndex: nearest(times, x.value) } : { currTrigger: 'leave' },
+    )
+  })
+  source.on('datazoom', () => {
+    const [zoom] = source.getOption().dataZoom as { start: number; end: number }[]
+    if (zoom) follow(source, () => ({ type: 'dataZoom', start: zoom.start, end: zoom.end }))
+  })
+}
+
+export interface ChartHandle {
+  /** Gambar PNG sebagai data URL, tanpa slider zoom. */
+  png: () => string | undefined
+}
 
 function readPalette(): Palette {
   const style = getComputedStyle(document.documentElement)
@@ -47,10 +81,15 @@ export default function EChart({
   build,
   label,
   className,
+  resets,
+  ref,
 }: {
   build: (palette: Palette) => ChartOption
   label: string
   className?: string
+  /** Zoom kembali ke rentang penuh setiap angka ini berubah. */
+  resets: number
+  ref?: Ref<ChartHandle>
 }) {
   const box = useRef<HTMLDivElement>(null)
   const chart = useRef<EChartsType>(null)
@@ -61,6 +100,14 @@ export default function EChart({
     if (!element) return
     const instance = init(element)
     chart.current = instance
+    charts.set(instance, [])
+    share(instance)
+    const activate = () => {
+      active = instance
+    }
+    const leave = () => follow(instance, () => ({ currTrigger: 'leave' }))
+    element.addEventListener('pointerenter', activate)
+    element.addEventListener('pointerleave', leave)
     const observer = new ResizeObserver(() => instance.resize())
     observer.observe(element)
     // ECharts menahan semua gulir di atas grafik, padahal hanya Ctrl + gulir yang dipakai untuk zoom.
@@ -70,6 +117,10 @@ export default function EChart({
     element.addEventListener('wheel', letPageScroll, { capture: true, passive: true })
     return () => {
       element.removeEventListener('wheel', letPageScroll, { capture: true })
+      element.removeEventListener('pointerenter', activate)
+      element.removeEventListener('pointerleave', leave)
+      charts.delete(instance)
+      if (active === instance) active = undefined
       observer.disconnect()
       instance.dispose()
       chart.current = null
@@ -78,8 +129,27 @@ export default function EChart({
 
   // `theme` tidak dibaca langsung, tetapi menentukan isi variabel CSS.
   useEffect(() => {
-    chart.current?.setOption(build(readPalette()))
+    const instance = chart.current
+    if (!instance) return
+    const option = build(readPalette())
+    instance.setOption(option)
+    const [series] = [option.series].flat()
+    charts.set(instance, (series?.data ?? []).map((point) => (point as { value: [number, number] }).value[0]))
   }, [build, theme])
+
+  useEffect(() => {
+    if (resets > 0) chart.current?.dispatchAction({ type: 'dataZoom', start: 0, end: 100 })
+  }, [resets])
+
+  useImperativeHandle(ref, () => ({
+    png: () =>
+      chart.current?.getDataURL({
+        type: 'png',
+        pixelRatio: 2,
+        backgroundColor: readPalette().surface,
+        excludeComponents: ['dataZoom'],
+      }),
+  }))
 
   return <div ref={box} role="img" aria-label={label} className={className} />
 }

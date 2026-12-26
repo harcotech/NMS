@@ -50,6 +50,7 @@ export function bounds(points: ChartPoint[], limits: Limit[]): [number, number] 
   const values = [...points.flatMap((p) => [p.rx, p.tx]), ...limits.map((l) => l.value)].filter(
     (value) => value != null,
   )
+  if (values.length === 0) return [0, 1]
   return [Math.floor(Math.min(...values) - 1), Math.ceil(Math.max(...values) + 1)]
 }
 
@@ -60,6 +61,7 @@ export function seriesOption({
   look,
   limits,
   palette,
+  mirror = false,
 }: {
   points: ChartPoint[]
   domain: [number, number]
@@ -67,25 +69,31 @@ export function seriesOption({
   look: Look
   limits: Limit[]
   palette: Palette
+  /** RX ke atas dan TX ke bawah garis nol. Hanya untuk nilai yang tidak pernah negatif. */
+  mirror?: boolean
 }): ChartOption {
-  const [low, high] = look.floating ? bounds(points, limits) : [0, undefined]
+  const [low, high] = look.floating ? bounds(points, limits) : [mirror ? undefined : 0, undefined]
+  const format = mirror ? (value: number | null) => look.format(value == null ? null : Math.abs(value)) : look.format
   const line = (key: 'rx' | 'tx'): LineSeriesOption => {
     const color = palette[key]
+    const down = mirror && key === 'tx'
     return {
       id: key,
       type: 'line',
       name: look.names[key],
       color,
       connectNulls: false,
+      // Hanya bekerja bila titiknya lebih rapat daripada piksel layar.
+      sampling: 'lttb',
       lineStyle: { width: 2, color },
       areaStyle: {
-        origin: 'start',
+        origin: mirror ? 'auto' : 'start',
         color: {
           type: 'linear',
           x: 0,
-          y: 0,
+          y: down ? 1 : 0,
           x2: 0,
-          y2: 1,
+          y2: down ? 0 : 1,
           colorStops: [
             { offset: 0, color: `${color}33` },
             { offset: 1, color: `${color}00` },
@@ -98,10 +106,13 @@ export function seriesOption({
       symbolSize: 8,
       itemStyle: { color, opacity: 0 },
       emphasis: { scale: false, itemStyle: { color, opacity: 1 }, lineStyle: { width: 2 } },
-      data: points.map((point, index) => ({
-        value: [point.time, point[key]] as [number, number],
-        ...(isolated(points, index, key) && { itemStyle: { color, opacity: 1 } }),
-      })),
+      data: points.map((point, index) => {
+        const value = point[key]
+        return {
+          value: [point.time, down && value != null ? -value : value] as [number, number],
+          ...(isolated(points, index, key) && { itemStyle: { color, opacity: 1 } }),
+        }
+      }),
     }
   }
   const rx = line('rx')
@@ -158,7 +169,7 @@ export function seriesOption({
         crossStyle: { color: palette.muted },
         label: { color: palette.text, backgroundColor: palette.surface, borderColor: palette.border, borderWidth: 1 },
       },
-      formatter: (params) => tooltip(Array.isArray(params) ? params : [params], look),
+      formatter: (params) => tooltip(Array.isArray(params) ? params : [params], format),
     },
     xAxis: {
       type: 'time',
@@ -185,8 +196,8 @@ export function seriesOption({
       axisLine: { show: false },
       axisTick: { show: false },
       splitLine: { lineStyle: { color: palette.border } },
-      axisLabel: { ...axisLabel, formatter: (value: number) => look.format(value) },
-      axisPointer: { label: { formatter: ({ value }) => look.format(Number(value)) } },
+      axisLabel: { ...axisLabel, formatter: (value: number) => format(value) },
+      axisPointer: { label: { formatter: ({ value }) => format(Number(value)) } },
     },
     // `start` dan `end` sengaja tidak diisi: data baru tidak boleh mengembalikan zoom pengguna.
     dataZoom: [
@@ -226,13 +237,14 @@ interface Item {
 }
 
 /** Semua teks di sini milik aplikasi sendiri, bukan dari perangkat, jadi aman sebagai HTML. */
-function tooltip(items: Item[], look: Look): string {
+function tooltip(items: Item[], format: Look['format']): string {
+  if (items.length === 0) return ''
   const at = (item: Item | undefined, index: number): unknown =>
     Array.isArray(item?.value) ? item.value[index] : undefined
   const rows = items.map((item) => {
     const value = at(item, 1)
     const mark = `<span style="display:inline-block;width:12px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px;background:${String(item.color)}"></span>`
-    return `<div style="display:flex;justify-content:space-between;gap:16px"><span>${mark}${item.seriesName ?? ''}</span><b>${look.format(typeof value === 'number' ? value : null)}</b></div>`
+    return `<div style="display:flex;justify-content:space-between;gap:16px"><span>${mark}${item.seriesName ?? ''}</span><b>${format(typeof value === 'number' ? value : null)}</b></div>`
   })
   return `<div style="margin-bottom:4px">${stamp(Number(at(items[0], 0)))}</div>${rows.join('')}`
 }

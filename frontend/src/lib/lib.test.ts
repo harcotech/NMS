@@ -9,7 +9,7 @@ import { bps, dateTime, dbm, duration, setTimeZone, sortable, stamp, uptime } fr
 import { withDuration, worstFirst } from '@/lib/links'
 import { affected, parseEvent } from '@/lib/live'
 import { range } from '@/lib/period'
-import { chartPoints, isolated } from '@/lib/series'
+import { chartPoints, isolated, nearest, stats } from '@/lib/series'
 import { bounds, seriesOption } from '@/lib/series-option'
 
 const session = (token: string): Session => ({
@@ -306,6 +306,47 @@ describe('grafik', () => {
   it('memuat garis batas di dalam sumbu yang tidak dimulai dari nol', () => {
     expect(bounds(points, limits)).toEqual([-29, -2])
     expect(bounds(points, [])).toEqual([-23, -2])
+  })
+
+  it('tidak menghasilkan batas tak hingga atau tooltip rusak tanpa data', () => {
+    expect(bounds([], [])).toEqual([0, 1])
+    const { tooltip } = build([]) as { tooltip: { formatter: (items: unknown[]) => string } }
+    expect(tooltip.formatter([])).toBe('')
+  })
+
+  it('mencerminkan TX ke bawah tanpa menampilkan angka negatif', () => {
+    const option = seriesOption({
+      points: [{ time: at, rx: 2000, tx: 1000 }, { time: at + 60_000, rx: null, tx: null }],
+      domain: [at, at + 60_000],
+      days: false,
+      look: { names: { rx: 'RX', tx: 'TX' }, format: bps },
+      limits: [],
+      palette,
+      mirror: true,
+    })
+    expect(option).toMatchObject({
+      series: [
+        { data: [{ value: [at, 2000] }, { value: [at + 60_000, null] }] },
+        { data: [{ value: [at, -1000] }, { value: [at + 60_000, null] }] },
+      ],
+    })
+    const { yAxis, tooltip } = option as {
+      yAxis: { min?: number; axisLabel: { formatter: (value: number) => string } }
+      tooltip: { formatter: (items: unknown[]) => string }
+    }
+    expect(yAxis.min).toBeUndefined()
+    expect(yAxis.axisLabel.formatter(-1000)).toBe('1 Kbps')
+    expect(tooltip.formatter([{ seriesName: 'TX', value: [at, -1000] }])).toContain('<b>1 Kbps</b>')
+  })
+
+  it('mencari titik terdekat menurut waktu, bukan nomor urut', () => {
+    expect([0, 140, 160, 300, 900].map((time) => nearest([0, 300, 600], time))).toEqual([0, 0, 1, 1, 2])
+    expect(nearest([], 5)).toBe(-1)
+  })
+
+  it('meringkas nilai yang ada, dengan RX terlemah di dalam bucket', () => {
+    expect(stats([-20, null, -22, null], [-21, null, -30, null])).toEqual({ min: -30, avg: -21, max: -20, last: -22 })
+    expect(stats([null])).toEqual({ min: null, avg: null, max: null, last: null })
   })
 
   it('memutus garis pada data kosong dan mengarsir hanya di bawah batas kritis', () => {

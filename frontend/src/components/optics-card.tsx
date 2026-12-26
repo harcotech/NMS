@@ -11,12 +11,13 @@ import { api, fieldErrors, type InterfaceOptics, type OpticsPoint, type OpticsSn
 import { usePermissions } from '@/lib/auth'
 import { ago, dbm, number } from '@/lib/format'
 import type { Limit, Look } from '@/lib/series-option'
+import type { TimeControl } from '@/lib/time-range'
 
 /** Redaman dibaca worker tiap 5 menit, atau tiap polling bila polling-nya lebih jarang. */
 const OPTICS_INTERVAL_SEC = 300
 
 const LOOK: Look = { names: { rx: 'Diterima (RX)', tx: 'Dikirim (TX)' }, format: dbm, floating: true }
-const pick = (p: OpticsPoint) => ({ rx: p.rx_power_dbm, tx: p.tx_power_dbm })
+const pick = (p: OpticsPoint) => ({ rx: p.rx_power_dbm, tx: p.tx_power_dbm, rxMin: p.rx_power_dbm_min })
 const limits = ({ snapshot }: InterfaceOptics): Limit[] => [
   ...(snapshot?.rx_warn_low_dbm != null
     ? [{ value: snapshot.rx_warn_low_dbm, label: 'Batas peringatan RX', color: '#b7791f' }]
@@ -31,11 +32,13 @@ export function OpticsCard({
   deviceId,
   title,
   pollIntervalSec,
+  time,
 }: {
   interfaceId: string
   deviceId: string
   title: string
   pollIntervalSec: number
+  time: TimeControl
 }) {
   return (
     <SeriesCard<OpticsPoint, InterfaceOptics>
@@ -45,6 +48,7 @@ export function OpticsCard({
       pollIntervalSec={Math.max(OPTICS_INTERVAL_SEC, pollIntervalSec)}
       pick={pick}
       look={LOOK}
+      time={time}
       columns={[
         { label: 'RX', value: (p) => dbm(p.rx_power_dbm) },
         { label: 'RX terlemah', value: (p) => dbm(p.rx_power_dbm_min) },
