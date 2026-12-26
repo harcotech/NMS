@@ -10,8 +10,10 @@ import { UpdatePage } from '@/pages/update'
 const base: UpdateStatus = {
   available: true,
   current: 'aaaaaaa111',
+  current_version: null,
   latest: 'bbbbbbb222',
-  commits: [{ id: 'bbbbbbb222', at: '2026-12-26T00:00:00Z', subject: 'Perbaiki grafik' }],
+  latest_version: 'v1.0.0',
+  commits: [{ id: 'bbbbbbb222', version: 'v1.0.0', at: '2026-12-26T00:00:00Z', subject: 'Perbaiki grafik' }],
   checked_at: '2026-12-26T00:00:00Z',
   check_error: null,
   requested_at: null,
@@ -50,6 +52,14 @@ it('meminta pembaruan hanya setelah dikonfirmasi', async () => {
   expect(await screen.findByText('Menunggu server memulai pembaruan')).toBeTruthy()
   expect(posts).toEqual(['/system/update'])
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Perbarui sekarang' }).disabled).toBe(true)
+})
+
+it('menampilkan nomor versi, atau kode commit bila belum bernomor', async () => {
+  const { container } = open()
+  await screen.findByText('Versi baru tersedia')
+  expect(container.textContent).toContain('Terpasang aaaaaaa, terbaru v1.0.0.')
+  await userEvent.click(screen.getByRole('button', { name: 'Perbarui sekarang' }))
+  expect(screen.getByText('Perbarui ke v1.0.0?')).toBeTruthy()
 })
 
 it('menampilkan sebab kegagalan dan tetap bisa dicoba lagi', async () => {

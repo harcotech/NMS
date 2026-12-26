@@ -364,12 +364,29 @@ prepare_update_dirs() {
   install -d -m 700 -o 10001 -g 10001 $UPDATE/request
 }
 
+# Nomor versi X.Y.Z: X.Y dari deploy/version, Z jumlah commit setelah berkas itu terakhir diubah.
+# Kosong untuk commit sebelum berkas itu ada.
+version_of() { # commit
+  local base since
+  base=$(git -C $DIR show "$1:deploy/version" 2>/dev/null) || return 0
+  if ! [[ $base =~ ^[0-9]+\.[0-9]+$ ]]; then
+    echo "Peringatan: isi deploy/version di commit $1 bukan X.Y." >&2
+    return 0
+  fi
+  since=$(git -C $DIR log -n 1 --format=%H "$1" -- deploy/version)
+  echo "v$base.$(git -C $DIR rev-list --count "$since..$1")"
+}
+
 # Bandingkan versi yang berjalan dengan GitHub.
 check_update() {
-  local current latest error=
+  local current latest commit version error=
   timeout 60 git -C $DIR fetch -q origin || error="GitHub tidak bisa dihubungi dari server."
   current=$(cat $UPDATE/status/deployed 2>/dev/null || true)
   latest=$(git -C $DIR rev-parse origin/HEAD)
+  for commit in $current $latest $(git -C $DIR rev-list -n 30 "${current:-$latest}..$latest"); do
+    version=$(version_of "$commit")
+    if [ -n "$version" ]; then printf '%s\t%s\n' "$commit" "$version"; fi
+  done | write_status versions
   if [ -n "$current" ]; then
     git -C $DIR log -n 30 --format='%H%x09%ct%x09%s' "$current..$latest" | write_status commits
   fi

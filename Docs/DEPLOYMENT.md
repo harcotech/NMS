@@ -33,6 +33,10 @@ Domainnya `nms.harco.web.id`; untuk domain lain: `sudo NMS_DOMAIN=nms.contoh.id 
 **Dari web:** menu **Pembaruan** (admin), lalu **Perbarui sekarang**. Versi baru di GitHub terdeteksi paling lama sekitar
 6 menit setelah di-push; **Periksa sekarang** mempercepatnya. Bila gagal, sebab dan akhir log tampil di halaman itu.
 
+**Nomor versi** `vX.Y.Z` dihitung otomatis: `X.Y` dari `deploy/version`, dan `Z` naik satu di setiap commit. Untuk fitur besar,
+naikkan isi `deploy/version`, misalnya `1.0` menjadi `1.1`; `Z` kembali ke 0. Commit sebelum berkas itu ada tampil sebagai kode
+commit. Kode lengkapnya muncul saat nomor versi disorot.
+
 **Dari terminal**, dan sekali saja untuk mengaktifkan tombol di web pada pemasangan lama:
 
 ```sh

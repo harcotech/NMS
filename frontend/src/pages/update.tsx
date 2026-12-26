@@ -13,7 +13,8 @@ import { isBusy, UPDATE_KEY, useUpdate } from '@/lib/update'
 /** Server mengambil permintaan dalam hitungan detik; lebih dari ini berarti layanannya tidak jalan. */
 const PICKUP_MS = 60_000
 
-const short = (version: string | null) => version?.slice(0, 7) ?? '-'
+/** Nomor versi, atau awal kode commit bila belum bernomor. */
+const label = (version: string | null, commit: string | null) => version ?? commit?.slice(0, 7) ?? '-'
 
 export function UpdatePage() {
   const client = useQueryClient()
@@ -79,7 +80,11 @@ export function UpdatePage() {
       )}
       {asking && (
         <Confirm
-          title={outdated ? `Perbarui ke ${short(query.data?.latest ?? null)}?` : 'Pasang ulang versi ini?'}
+          title={
+            outdated
+              ? `Perbarui ke ${label(query.data?.latest_version ?? null, query.data?.latest ?? null)}?`
+              : 'Pasang ulang versi ini?'
+          }
           action="Perbarui"
           pending={start.isPending}
           error={start.error}
@@ -181,10 +186,10 @@ function Versions({
         <div className="space-y-1">
           <p className="font-medium">{outdated ? 'Versi baru tersedia' : 'NMS sudah versi terbaru'}</p>
           <p className="text-sm text-muted-foreground">
-            Terpasang <code>{short(data.current)}</code>
+            Terpasang <Version number={data.current_version} commit={data.current} />
             {outdated && (
               <>
-                , terbaru <code>{short(data.latest)}</code>
+                , terbaru <Version number={data.latest_version} commit={data.latest} />
               </>
             )}
             . Diperiksa {ago(data.checked_at)}.
@@ -208,13 +213,29 @@ function Versions({
         <ul className="divide-y border-t text-sm">
           {data.commits.map((commit) => (
             <li key={commit.id} className="flex flex-wrap justify-between gap-x-4 gap-y-1 py-2">
-              <span className="min-w-0 break-words">{commit.subject}</span>
+              <span className="min-w-0 break-words">
+                {commit.version && (
+                  <>
+                    <Version number={commit.version} commit={commit.id} />{' '}
+                  </>
+                )}
+                {commit.subject}
+              </span>
               <span className="text-muted-foreground">{stamp(commit.at)}</span>
             </li>
           ))}
         </ul>
       )}
     </Card>
+  )
+}
+
+/** Kode commit lengkapnya tampil saat disorot, untuk dicocokkan dengan GitHub. */
+function Version({ number, commit }: { number: string | null; commit: string | null }) {
+  return (
+    <code className="font-medium text-foreground" title={commit ?? undefined}>
+      {label(number, commit)}
+    </code>
   )
 }
 

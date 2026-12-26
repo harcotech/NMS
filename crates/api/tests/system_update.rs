@@ -79,6 +79,13 @@ async fn an_update_is_requested_once_and_followed(db: PgPool) -> TestResult {
     assert_eq!(reply.json["check_error"], serde_json::Value::Null);
     assert_eq!(reply.json["commits"][0]["subject"], "Perbaiki <b>\tgrafik");
     assert_eq!(reply.json["requested_at"], serde_json::Value::Null);
+    // Server yang belum menulis nomor versi tetap terbaca.
+    assert_eq!(reply.json["latest_version"], serde_json::Value::Null);
+    dir.status("versions", "bbb\tv1.0.0\n")?;
+    let reply = app.call("GET", PATH, &admin, None).await?;
+    assert_eq!(reply.json["current_version"], serde_json::Value::Null);
+    assert_eq!(reply.json["latest_version"], "v1.0.0");
+    assert_eq!(reply.json["commits"][0]["version"], "v1.0.0");
 
     let reply = app.call("POST", PATH, &admin, None).await?;
     assert_eq!(reply.status, StatusCode::ACCEPTED, "{}", reply.text);

@@ -58,7 +58,7 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `POST /notifications/channels` | admin | `{name, provider, target, base_url?, session?, secret?, min_severity?, is_fallback?, enabled?}` |
 | `PATCH, DELETE /notifications/channels/{id}` | admin | kanal dari `.env` ditolak (409) |
 | `POST /notifications/test` | admin | `{channel_id}`; 202, hasilnya di riwayat |
-| `GET /system/update` | admin | versi terpasang dan terbaru, `commits` yang belum terpasang, dan `run` terakhir (`running`, `success`, `failed`) |
+| `GET /system/update` | admin | commit dan nomor versi (`current_version`, `latest_version`) yang terpasang dan terbaru, `commits` yang belum terpasang, dan `run` terakhir (`running`, `success`, `failed`) |
 | `POST /system/update` | admin | tanpa isi; `202`, atau `409` bila sudah diminta, sedang berjalan, atau belum aktif di server |
 | `POST /system/update/check` | admin | minta server memeriksa GitHub sekarang; `202` |
 | `GET /vpn/server` | admin | public key, alamat publik, dan keadaan gateway; kunci privat tidak pernah dikembalikan |

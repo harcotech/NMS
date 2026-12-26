@@ -411,8 +411,11 @@ export interface UpdateStatus {
   /** `false` sampai deploy.sh yang mengenal fitur ini dijalankan di server. */
   available: boolean
   current: string | null
+  /** Mis. `v1.0.2`. `null` untuk commit sebelum NMS bernomor versi. */
+  current_version: string | null
   latest: string | null
-  commits: { id: string; at: string; subject: string }[]
+  latest_version: string | null
+  commits: { id: string; version: string | null; at: string; subject: string }[]
   checked_at: string | null
   check_error: string | null
   requested_at: string | null

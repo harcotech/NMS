@@ -1,6 +1,7 @@
 //! Pembaruan NMS dari web. API hanya menaruh berkas permintaan di `request/` dan membaca `status/`;
 //! `deploy.sh` di server yang menjalankannya. Tidak ada masukan pengguna yang ikut dikirim.
 
+use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -22,7 +23,10 @@ pub struct Status {
     /// `false` bila server dipasang tanpa `deploy.sh`.
     available: bool,
     current: Option<String>,
+    /// Mis. `v1.0.2`. `None` untuk commit sebelum NMS bernomor versi.
+    current_version: Option<String>,
     latest: Option<String>,
+    latest_version: Option<String>,
     /// Versi yang belum terpasang, terbaru dulu.
     commits: Vec<Commit>,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -37,6 +41,7 @@ pub struct Status {
 #[derive(Serialize)]
 struct Commit {
     id: String,
+    version: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     at: OffsetDateTime,
     subject: String,
@@ -83,10 +88,12 @@ fn moment(text: &str, key: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::from_unix_timestamp(value(text, key)?.parse().ok()?).ok()
 }
 
-fn commit(line: &str) -> Option<Commit> {
+fn commit(line: &str, versions: &HashMap<&str, &str>) -> Option<Commit> {
     let mut parts = line.splitn(3, '\t');
+    let id = parts.next()?;
     Some(Commit {
-        id: parts.next()?.to_owned(),
+        id: id.to_owned(),
+        version: versions.get(id).map(|&v| v.to_owned()),
         at: OffsetDateTime::from_unix_timestamp(parts.next()?.parse().ok()?).ok()?,
         subject: parts.next()?.to_owned(),
     })
@@ -129,7 +136,9 @@ async fn load(dir: Option<&Path>) -> ApiResult<Status> {
     let mut status = Status {
         available: false,
         current: None,
+        current_version: None,
         latest: None,
+        latest_version: None,
         commits: Vec::new(),
         checked_at: None,
         check_error: None,
@@ -148,9 +157,20 @@ async fn load(dir: Option<&Path>) -> ApiResult<Status> {
         status.checked_at = moment(&check, "checked_at");
         status.check_error = value(&check, "error").map(str::to_owned);
     }
+    let versions = read(files.join("versions")).await?.unwrap_or_default();
+    let versions: HashMap<_, _> = versions
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .collect();
+    let version = |id: &Option<String>| Some((*versions.get(id.as_deref()?)?).to_owned());
+    status.current_version = version(&status.current);
+    status.latest_version = version(&status.latest);
     if status.latest != status.current {
         let commits = read(files.join("commits")).await?.unwrap_or_default();
-        status.commits = commits.lines().filter_map(commit).collect();
+        status.commits = commits
+            .lines()
+            .filter_map(|line| commit(line, &versions))
+            .collect();
     }
     if let Some(text) = read(files.join("run")).await? {
         let log = read(files.join("log")).await?.unwrap_or_default();
