@@ -396,6 +396,25 @@ export interface VpnConfig {
   content: string
 }
 
+export interface UpdateStatus {
+  /** `false` sampai deploy.sh yang mengenal fitur ini dijalankan di server. */
+  available: boolean
+  current: string | null
+  latest: string | null
+  commits: { id: string; at: string; subject: string }[]
+  checked_at: string | null
+  check_error: string | null
+  requested_at: string | null
+  run: {
+    state: 'running' | 'success' | 'failed'
+    started_at: string | null
+    finished_at: string | null
+    step: string | null
+    error: string | null
+    log: string[]
+  } | null
+}
+
 export interface AvailabilityReport {
   from: string
   to: string

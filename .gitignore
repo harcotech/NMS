@@ -33,4 +33,5 @@ Thumbs.db
 # Produksi
 deploy/certs/
 deploy/acme/
+deploy/update/
 backups/

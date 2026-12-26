@@ -57,6 +57,7 @@ async fn serve() -> AnyResult<()> {
         hub: Arc::new(Hub::default()),
         limits: Arc::new(Limits::new(config.trust_proxy)),
         timezone: config.common.timezone,
+        update_dir: config.update_dir,
     };
     let hub = Arc::clone(&state.hub);
     let listener_task = tokio::spawn(ws::listen(state.db.clone(), Arc::clone(&hub)));

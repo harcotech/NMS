@@ -5,6 +5,9 @@
 #   sudo bash deploy.sh backup     cadangkan database ke /opt/nms/backups
 #   sudo bash deploy.sh vpn        aktifkan VPN ke jaringan switch, lalu perbarui
 #
+# Setelah terpasang, pembaruan bisa dijalankan admin dari menu Pembaruan di web. Web hanya menaruh berkas
+# permintaan; systemd di server ini yang menjalankan skrip ini (perintah internal: request, check).
+#
 # NMS berjalan di Docker dan hanya terbuka di 127.0.0.1. Nginx di server ini yang melayani domainnya,
 # jadi situs lain di server yang sama tidak terganggu.
 set -euo pipefail
@@ -15,6 +18,9 @@ DIR=/opt/nms
 ACME=/var/www/nms-acme
 KEEP_BACKUPS_DAYS=14
 BUILDER=nms-build
+# request/ bisa ditulis container api, jadi isinya tidak pernah dibaca. status/ hanya bisa ditulis root.
+UPDATE=$DIR/deploy/update
+LOCK=/run/nms-deploy.lock
 
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf '\nGAGAL: %s\n' "$*" >&2; exit 1; }
@@ -337,6 +343,137 @@ schedule_backup() {
   command -v cron >/dev/null || echo "Peringatan: cron tidak terpasang, jadi backup harian tidak berjalan."
 }
 
+# Satu pemasangan pada satu waktu, dari terminal maupun web. Kunci lepas sendiri saat proses berakhir.
+lock() {
+  [ -z "${NMS_LOCKED:-}" ] || return 0
+  exec 9>$LOCK
+  flock -n 9 || return 1
+  export NMS_LOCKED=1
+}
+
+# Tulis stdin ke status/NAMA sekaligus, supaya API tidak pernah membaca berkas setengah jadi.
+write_status() {
+  cat >"$UPDATE/status/.$1.new"
+  chmod 644 "$UPDATE/status/.$1.new"
+  mv "$UPDATE/status/.$1.new" "$UPDATE/status/$1"
+}
+
+prepare_update_dirs() {
+  install -d -m 755 $UPDATE $UPDATE/status
+  # uid container api.
+  install -d -m 700 -o 10001 -g 10001 $UPDATE/request
+}
+
+# Bandingkan versi yang berjalan dengan GitHub.
+check_update() {
+  local current latest error=
+  timeout 60 git -C $DIR fetch -q origin || error="GitHub tidak bisa dihubungi dari server."
+  current=$(cat $UPDATE/status/deployed 2>/dev/null || true)
+  latest=$(git -C $DIR rev-parse origin/HEAD)
+  if [ -n "$current" ]; then
+    git -C $DIR log -n 30 --format='%H%x09%ct%x09%s' "$current..$latest" | write_status commits
+  fi
+  printf 'latest=%s\nchecked_at=%s\nerror=%s\n' "$latest" "$(date +%s)" "$error" | write_status check
+}
+
+write_run() { # state finished_at
+  printf 'state=%s\nstarted_at=%s\nfinished_at=%s\n' "$1" "$RUN_STARTED" "$2" | write_status run
+}
+
+# Log dibaca admin di web, jadi nilai rahasia dari .env disamarkan.
+redact() {
+  local line value secrets=()
+  while IFS= read -r value; do
+    if [ ${#value} -ge 6 ]; then secrets+=("$value"); fi
+  done < <(sed -nE 's/^[A-Z_]*(KEY|SECRET|PASSWORD|TOKEN)[A-Z_]*=//p' $DIR/.env)
+  while IFS= read -r line || [ -n "$line" ]; do
+    for value in ${secrets[@]+"${secrets[@]}"}; do line=${line//"$value"/***}; done
+    printf '%s\n' "$line"
+  done
+}
+
+update_from_web() {
+  local state=success
+  RUN_STARTED=$(date +%s)
+  : | write_status log
+  write_run running ""
+  bash $DIR/deploy.sh install </dev/null 2>&1 | redact >>$UPDATE/status/log || state=failed
+  write_run $state "$(date +%s)"
+}
+
+# Pembaruan yang terputus, misalnya karena server mati, tidak boleh tampak berjalan selamanya.
+close_interrupted_run() {
+  grep -qx state=running $UPDATE/status/run 2>/dev/null || return 0
+  RUN_STARTED=$(sed -n 's/^started_at=//p' $UPDATE/status/run)
+  printf '\nGAGAL: pembaruan terputus sebelum selesai.\n' >>$UPDATE/status/log
+  write_run failed "$(date +%s)"
+}
+
+# Dijalankan systemd saat ada berkas permintaan. Hanya keberadaan berkasnya yang dipakai.
+handle_request() {
+  local wanted=check
+  if [ -e $UPDATE/request/update ] || [ -L $UPDATE/request/update ]; then wanted=update; fi
+  if ! lock; then
+    # Biarkan permintaannya; dicoba lagi setelah pemasangan dari terminal selesai.
+    sleep 10
+    return 0
+  fi
+  rm -rf $UPDATE/request/update $UPDATE/request/check
+  close_interrupted_run
+  if [ $wanted = update ]; then update_from_web; else check_update; fi
+  # Batasi laju bila permintaan datang bertubi-tubi.
+  sleep 2
+}
+
+# Layanan systemd untuk tombol di web. Tanpa systemd, pembaruan tetap lewat terminal.
+install_updater() {
+  if [ ! -d /run/systemd/system ]; then
+    echo "Peringatan: systemd tidak ada, jadi pembaruan dari web tidak tersedia."
+    return 0
+  fi
+  local name
+  for name in request check; do
+    cat >/etc/systemd/system/nms-$name.service <<UNIT
+# Dibuat oleh $DIR/deploy.sh; perubahan manual akan tertimpa.
+[Unit]
+Description=NMS: pembaruan ($name)
+Wants=network-online.target
+After=network-online.target docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+Environment=HOME=/root NMS_DOMAIN=$DOMAIN
+ExecStart=/bin/bash $DIR/deploy.sh $name
+UNIT
+  done
+  cat >/etc/systemd/system/nms-request.path <<UNIT
+[Unit]
+Description=NMS: permintaan pembaruan dari web
+
+[Path]
+PathExists=$UPDATE/request/update
+PathExists=$UPDATE/request/check
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  cat >/etc/systemd/system/nms-check.timer <<UNIT
+[Unit]
+Description=NMS: periksa versi baru
+
+[Timer]
+OnCalendar=*:0/5
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable -q nms-request.path nms-check.timer
+  systemctl restart nms-request.path nms-check.timer
+}
+
 main() {
   [ "$(id -u)" = 0 ] || die "jalankan dengan sudo."
   case ${1:-install} in
@@ -344,7 +481,14 @@ main() {
       cd $DIR
       backup
       ;;
+    request) handle_request ;;
+    check)
+      lock || exit 0
+      close_interrupted_run
+      check_update
+      ;;
     install | vpn)
+      lock || die "pemasangan lain sedang berjalan. Tunggu sampai selesai."
       command -v apt-get >/dev/null || die "skrip ini untuk Ubuntu atau Debian."
       check_resources
       check_clock
@@ -355,13 +499,18 @@ main() {
       exec bash $DIR/deploy.sh continue "${1:-install}"
       ;;
     continue)
+      lock || die "pemasangan lain sedang berjalan. Tunggu sampai selesai."
       cd $DIR
       write_env
       if [ "${2:-}" = vpn ]; then enable_vpn; fi
       write_internal_certificate
+      prepare_update_dirs
       start_stack
+      git rev-parse HEAD | write_status deployed
       setup_https
       schedule_backup
+      install_updater
+      check_update
       create_admin
       say "Selesai: https://$DOMAIN"
       if vpn_enabled; then echo "VPN aktif. Buka UDP $(env_value VPN_PORT | grep . || echo 51820) di firewall, lalu atur site di menu VPN / Site."; fi

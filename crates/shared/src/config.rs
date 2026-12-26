@@ -47,6 +47,8 @@ pub struct ApiConfig {
     pub cors_origins: Vec<String>,
     /// Percayai `X-Real-IP`. Hanya aman bila API tidak bisa dicapai selain lewat proxy.
     pub trust_proxy: bool,
+    /// Folder permintaan dan status pembaruan dari web; diisi oleh `deploy/behind-proxy.yml`.
+    pub update_dir: Option<std::path::PathBuf>,
 }
 
 pub struct AuthConfig {
@@ -350,6 +352,9 @@ impl ApiConfig {
             )?,
             auth: AuthConfig::read(get)?,
             trust_proxy: or_default(get, "TRUST_PROXY", false)?,
+            update_dir: get("UPDATE_DIR")
+                .filter(|v| !v.trim().is_empty())
+                .map(Into::into),
             cors_origins: get("CORS_ALLOWED_ORIGINS")
                 .unwrap_or_default()
                 .split(',')

@@ -30,9 +30,25 @@ Domainnya `nms.harco.web.id`; untuk domain lain: `sudo NMS_DOMAIN=nms.contoh.id 
 
 ## 2. Perbarui
 
+**Dari web:** menu **Pembaruan** (admin), lalu **Perbarui sekarang**. Versi baru di GitHub terdeteksi paling lama sekitar
+6 menit setelah di-push; **Periksa sekarang** mempercepatnya. Bila gagal, sebab dan akhir log tampil di halaman itu.
+
+**Dari terminal**, dan sekali saja untuk mengaktifkan tombol di web pada pemasangan lama:
+
 ```sh
 sudo bash /opt/nms/deploy.sh
 ```
+
+Cara kerja tombol di web: container `api` hanya menaruh berkas kosong di `deploy/update/request`. Layanan systemd
+`nms-request` di server yang menjalankan `deploy.sh`, dan `nms-check` memeriksa GitHub tiap 5 menit. API tidak mendapat akses
+Docker atau root, dan tidak bisa memilih versi atau perintah. **Siapa pun yang bisa push ke branch `main` menentukan kode
+yang dijalankan sebagai root di server**, jadi lindungi akun GitHub-nya dengan 2FA. Untuk mematikannya:
+
+```sh
+sudo systemctl disable --now nms-request.path nms-check.timer
+```
+
+Pembaruan berikutnya dari terminal mengaktifkannya lagi. Log layanan: `journalctl -u nms-request`.
 
 Database dicadangkan dulu, lalu versi terbaru dibangun dan migrasi diterapkan. Image dasar dan PostgreSQL 17 ikut ditarik ke
 rilis perbaikan terbaru, jadi jalankan ini minimal sebulan sekali walau tidak ada fitur baru. Halaman terputus sebentar saat

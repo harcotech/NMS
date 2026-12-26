@@ -17,10 +17,12 @@ mod optics;
 pub mod password;
 mod pops;
 mod reports;
+mod system_update;
 pub mod users;
 mod vpn;
 pub mod ws;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
@@ -52,6 +54,8 @@ pub struct AppState {
     pub hub: Arc<Hub>,
     pub limits: Arc<Limits>,
     pub timezone: AppTimezone,
+    /// Folder bersama dengan `deploy.sh`; `None` mematikan pembaruan dari web.
+    pub update_dir: Option<PathBuf>,
 }
 
 /// Route baru yang butuh login harus masuk ke `private`.
@@ -118,6 +122,11 @@ pub fn router(state: AppState, cors: CorsLayer) -> Router {
             "/notifications/outbox/{id}/retry",
             post(notifications::retry),
         )
+        .route(
+            "/system/update",
+            get(system_update::get).post(system_update::start),
+        )
+        .route("/system/update/check", post(system_update::check))
         .route("/vpn/server", get(vpn::server).patch(vpn::update_server))
         .route("/vpn/peers", get(vpn::list).post(vpn::create))
         .route("/vpn/peers/{id}", patch(vpn::update).delete(vpn::delete))

@@ -4,3 +4,10 @@ services:
     volumes:
       # Relatif terhadap docker-compose.prod.yml.
       - ./deploy/nginx/realip.conf:/etc/nginx/conf.d/realip.conf:ro
+  # Tombol pembaruan di web. API hanya bisa menaruh permintaan; systemd di server yang menjalankannya.
+  api:
+    environment:
+      UPDATE_DIR: /update
+    volumes:
+      - ./deploy/update/request:/update/request
+      - ./deploy/update/status:/update/status:ro

@@ -52,6 +52,10 @@ impl Reply {
 }
 
 pub fn app(db: PgPool) -> AnyResult<App> {
+    app_with_updates(db, None)
+}
+
+pub fn app_with_updates(db: PgPool, update_dir: Option<std::path::PathBuf>) -> AnyResult<App> {
     let passwords = Passwords::new().map_err(|e| e.to_string())?;
     let hub = Arc::new(Hub::default());
     let state = AppState {
@@ -67,6 +71,7 @@ pub fn app(db: PgPool) -> AnyResult<App> {
         hub: Arc::clone(&hub),
         limits: Arc::new(Limits::new(false)),
         timezone: nms_shared::timezone::AppTimezone::parse("Asia/Jakarta")?,
+        update_dir,
     };
     let peer = SocketAddr::from(([192, 0, 2, 1], 1));
     let router = router(state, cors(&[ORIGIN.into()])?).layer(MockConnectInfo(peer));

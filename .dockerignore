@@ -5,6 +5,7 @@ Docs
 deploy/smoke
 deploy/certs
 deploy/acme
+deploy/update
 backups
 target
 **/node_modules

@@ -3,6 +3,7 @@ import {
   Bell,
   Cable,
   ChartNoAxesColumn,
+  Download,
   LayoutDashboard,
   LogOut,
   type LucideIcon,
@@ -25,6 +26,7 @@ import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { useAuth, usePermissions } from '@/lib/auth'
 import { useSummary } from '@/lib/summary'
+import { useUpdate } from '@/lib/update'
 import { type LiveStatus, useLive, useLiveUpdates } from '@/lib/live'
 
 const LINKS = [
@@ -39,6 +41,7 @@ const LINKS = [
   { to: '/pops', label: 'POP', icon: MapPin, needs: 'admin' },
   { to: '/vpn', label: 'VPN / Site', icon: ShieldCheck, needs: 'admin' },
   { to: '/users', label: 'Pengguna', icon: Users, needs: 'admin' },
+  { to: '/update', label: 'Pembaruan', icon: Download, needs: 'admin' },
 ] as const satisfies readonly { to: string; label: string; icon: LucideIcon; needs?: 'admin' | 'operate' }[]
 
 const LIVE: Record<LiveStatus, string> = {
@@ -57,6 +60,8 @@ export function Layout() {
   const logout = useMutation({ mutationFn: () => api.post('/auth/logout'), onSuccess: signOut })
   const counts = useSummary().data?.active_alerts
   const alerts = counts ? counts.critical + counts.warning + counts.info : 0
+  const update = useUpdate(permissions.admin).data
+  const outdated = Boolean(update?.current && update.latest && update.current !== update.latest)
   const Signal = live === 'open' ? Wifi : WifiOff
 
   return (
@@ -86,6 +91,11 @@ export function Layout() {
                   className={`ml-auto rounded-full px-1.5 text-xs leading-5 font-medium text-white ${counts?.critical ? 'bg-red-700' : 'bg-slate-600'}`}
                 >
                   {alerts}
+                </span>
+              )}
+              {to === '/update' && outdated && (
+                <span className="ml-auto rounded-full bg-green-700 px-1.5 text-xs leading-5 font-medium text-white">
+                  Baru
                 </span>
               )}
             </NavLink>
