@@ -69,7 +69,7 @@ docker compose --profile snmp up -d snmpd   # agen net-snmp di 127.0.0.1:1161/ud
 ```
 
 - Migrasi: file baru berurutan di `migrations/`. Jangan ubah migrasi yang sudah pernah diterapkan.
-- Setelah menambah migrasi, `touch crates/shared/src/db.rs` agar tertanam ulang.
+- Migrasi baru tertanam ulang otomatis lewat `crates/shared/build.rs`; tidak perlu `touch` manual.
 
 ## Build di Windows tanpa Visual Studio
 
