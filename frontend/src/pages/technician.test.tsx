@@ -30,7 +30,7 @@ const DATA: Record<string, unknown> = {
     system: [],
     devices: { total: 1, up: 1, down: 0, unknown: 0, disabled: 0 },
     active_alerts: { critical: 0, warning: 0, info: 0 },
-    notifications: { failed: 0, dead: 0, gateways_down: 0 },
+    notifications: { failed: 0, dead: 0, gateways: 1, gateways_down: 0, gateways_unchecked: 0 },
     traffic: { rx_bps: 0, tx_bps: 0 },
     top_interfaces: [],
   },

@@ -20,7 +20,11 @@ struct Notifications {
     failed: i64,
     /// Menyerah dalam tujuh hari terakhir.
     dead: i64,
+    /// Kanal yang aktif. Nol berarti tidak ada gangguan yang dikirim ke mana pun.
+    gateways: i64,
     gateways_down: i64,
+    /// Belum pernah diperiksa worker, mis. kanal yang baru dibuat.
+    gateways_unchecked: i64,
 }
 
 #[derive(Serialize)]
@@ -212,9 +216,12 @@ pub async fn summary(_: CurrentUser, State(state): State<AppState>) -> ApiResult
         "SELECT (SELECT count(*) FROM notification_outbox WHERE status = 'failed') AS failed,
                 (SELECT count(*) FROM notification_outbox
                  WHERE status = 'dead' AND created_at > now() - interval '7 days') AS dead,
-                (SELECT count(*) FROM notification_channel_health h
-                 JOIN notification_channels c ON c.id = h.channel_id
-                 WHERE c.enabled AND NOT h.ok) AS gateways_down",
+                count(*) AS gateways,
+                count(*) FILTER (WHERE NOT h.ok) AS gateways_down,
+                count(*) FILTER (WHERE h.ok IS NULL) AS gateways_unchecked
+         FROM notification_channels c
+         LEFT JOIN notification_channel_health h ON h.channel_id = c.id
+         WHERE c.enabled",
     )
     .fetch_one(&state.db)
     .await?;

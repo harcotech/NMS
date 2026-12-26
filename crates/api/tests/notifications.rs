@@ -116,8 +116,19 @@ async fn test_messages_and_failures_are_visible(db: PgPool) -> TestResult {
     let admin = app.token("admin", Role::Admin).await?;
     let operator = app.token("operator", Role::Operator).await?;
     let viewer = app.token("viewer", Role::Viewer).await?;
+    // Tanpa kanal, dan kanal yang belum diperiksa, tidak boleh terlihat seperti gateway yang siap.
+    let gateways = async |all: i64, down: i64, unchecked: i64| -> TestResult {
+        let summary = app.call("GET", "/dashboard/summary", &viewer, None).await?;
+        let seen = &summary.json["notifications"];
+        assert_eq!(seen["gateways"], all);
+        assert_eq!(seen["gateways_down"], down);
+        assert_eq!(seen["gateways_unchecked"], unchecked);
+        Ok(())
+    };
+    gateways(0, 0, 0).await?;
     let body = json!({"name": "TG", "provider": "telegram", "target": "-1", "secret": "1:a"});
     let created = app.call("POST", PATH, &admin, Some(body)).await?;
+    gateways(1, 0, 1).await?;
     let channel = json!({"channel_id": created.json["id"]});
     let test = "/notifications/test";
     for token in [&operator, &viewer] {
@@ -141,7 +152,9 @@ async fn test_messages_and_failures_are_visible(db: PgPool) -> TestResult {
     .execute(&app.db)
     .await?;
     let summary = app.call("GET", "/dashboard/summary", &viewer, None).await?;
-    let expected = json!({"failed": 0, "dead": 1, "gateways_down": 1});
+    let expected = json!({
+        "failed": 0, "dead": 1, "gateways": 1, "gateways_down": 1, "gateways_unchecked": 0
+    });
     assert_eq!(summary.json["notifications"], expected);
     let list = app.call("GET", PATH, &operator, None).await?;
     assert_eq!(list.json["items"][0]["healthy"], false);

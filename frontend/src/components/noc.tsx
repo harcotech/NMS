@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Cable, CircleCheck, CircleX, Radio } from 'lucide-react'
+import { Cable, CircleCheck, CircleX, Radio, TriangleAlert } from 'lucide-react'
 import { Link } from 'react-router'
 
 import { EmptyState, QueryView } from '@/components/states'
@@ -119,15 +119,39 @@ const COMPONENT: Record<string, string> = {
   vpn_gateway: 'Gateway VPN',
 }
 
+const TONE = {
+  good: { icon: CircleCheck, color: 'text-green-700 dark:text-green-400' },
+  warn: { icon: TriangleAlert, color: 'text-amber-700 dark:text-amber-400' },
+  bad: { icon: CircleX, color: 'text-red-700 dark:text-red-400' },
+}
+
+interface PartState {
+  tone: keyof typeof TONE
+  text: string
+  note?: string
+}
+
+/** Hanya `berjalan` bila ada kanal aktif dan semuanya sudah diperiksa siap. */
+function gatewayState({ gateways, gateways_down, gateways_unchecked }: Summary['notifications']): PartState {
+  if (gateways === 0) return { tone: 'warn', text: 'belum ada kanal', note: 'gangguan tidak dikirim ke WhatsApp/Telegram' }
+  if (gateways_down > 0) return { tone: 'bad', text: 'bermasalah', note: `${gateways_down} tidak siap` }
+  if (gateways_unchecked > 0) return { tone: 'warn', text: 'belum diperiksa' }
+  return { tone: 'good', text: 'berjalan' }
+}
+
 /** Bagian NMS sendiri. Bila mati, status lain di halaman ini bisa sudah usang. */
 export function SystemStatus({ data }: { data: Summary }) {
-  const rows = data.system.map((part) => ({
+  const rows: (PartState & { label: string })[] = data.system.map((part) => ({
     label: COMPONENT[part.component] ?? part.component,
-    ok: part.status === 'ok',
-    note: part.last_heartbeat_at ? `tanda terakhir ${ago(part.last_heartbeat_at)}` : 'belum pernah berjalan',
+    ...(part.status === 'ok'
+      ? { tone: 'good', text: 'berjalan' }
+      : {
+          tone: 'bad',
+          text: 'bermasalah',
+          note: part.last_heartbeat_at ? `tanda terakhir ${ago(part.last_heartbeat_at)}` : 'belum pernah berjalan',
+        }),
   }))
-  const down = data.notifications.gateways_down
-  rows.push({ label: 'Gateway notifikasi', ok: down === 0, note: down > 0 ? `${down} tidak siap` : '' })
+  rows.push({ label: 'Gateway notifikasi', ...gatewayState(data.notifications) })
   return (
     <Card>
       <CardHeader>
@@ -137,19 +161,18 @@ export function SystemStatus({ data }: { data: Summary }) {
       </CardHeader>
       <CardContent>
         <ul className="space-y-3 text-sm">
-          {rows.map(({ label, ok, note }) => (
-            <li key={label} className="flex items-start gap-2">
-              {ok ? (
-                <CircleCheck className="mt-0.5 size-4 shrink-0 text-green-700 dark:text-green-400" aria-hidden />
-              ) : (
-                <CircleX className="mt-0.5 size-4 shrink-0 text-red-700 dark:text-red-400" aria-hidden />
-              )}
-              <span>
-                {label}: {ok ? 'berjalan' : 'bermasalah'}
-                {!ok && note && <span className="block text-xs text-muted-foreground">{note}</span>}
-              </span>
-            </li>
-          ))}
+          {rows.map(({ label, tone, text, note }) => {
+            const { icon: Icon, color } = TONE[tone]
+            return (
+              <li key={label} className="flex items-start gap-2">
+                <Icon className={`mt-0.5 size-4 shrink-0 ${color}`} aria-hidden />
+                <span>
+                  {label}: {text}
+                  {note && <span className="block text-xs text-muted-foreground">{note}</span>}
+                </span>
+              </li>
+            )
+          })}
         </ul>
       </CardContent>
     </Card>

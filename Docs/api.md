@@ -116,7 +116,8 @@ Daftar menjawab `{items, total}`, kecuali yang memakai `cursor`: `{items, next_c
 - `session` hanya huruf, angka, `_`, dan `-`. `base_url` tidak boleh alamat 169.254.x.x.
 - `is_fallback`: dipakai setelah kanal utama gagal dua kali, atau langsung bila gateway menolak pesannya.
 - Status pesan: `pending`, `sent`, `failed` (akan diulang), `dead` (menyerah, atau ditolak gateway yang sedang siap). Mematikan kanal membuat antreannya `dead`.
-- `notifications` di `/dashboard/summary`: `{failed, dead, gateways_down}`; `dead` dihitung tujuh hari terakhir.
+- `notifications` di `/dashboard/summary`: `{failed, dead, gateways, gateways_down, gateways_unchecked}`; `dead`
+  dihitung tujuh hari terakhir. `gateways` adalah kanal yang aktif; nol berarti gangguan tidak dikirim ke mana pun.
 
 ## Metrik
 

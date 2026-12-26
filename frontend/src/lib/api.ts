@@ -348,7 +348,8 @@ export interface Summary {
   system: { component: string; status: string; last_heartbeat_at: string | null }[]
   devices: { total: number; up: number; down: number; unknown: number; disabled: number }
   active_alerts: Record<Severity, number>
-  notifications: { failed: number; dead: number; gateways_down: number }
+  /** `gateways`: kanal yang aktif. Nol berarti gangguan tidak dikirim ke mana pun. */
+  notifications: { failed: number; dead: number; gateways: number; gateways_down: number; gateways_unchecked: number }
   traffic: { rx_bps: number; tx_bps: number }
   top_interfaces: {
     interface_id: string

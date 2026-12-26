@@ -33,10 +33,14 @@ register([
 const charts = new Map<EChartsType, number[]>()
 let active: EChartsType | undefined
 
-function follow(source: EChartsType, action: (times: number[]) => Record<string, unknown>) {
+type Action = Parameters<EChartsType['dispatchAction']>[0]
+
+const LEAVE: Action = { type: 'updateAxisPointer', currTrigger: 'leave' }
+
+function follow(source: EChartsType, action: (times: number[]) => Action) {
   if (source !== active) return
   for (const [chart, times] of charts) {
-    if (chart !== source) chart.dispatchAction({ type: 'updateAxisPointer', ...action(times) })
+    if (chart !== source) chart.dispatchAction(action(times))
   }
 }
 
@@ -44,9 +48,11 @@ function share(source: EChartsType) {
   source.on('updateAxisPointer', (event) => {
     const { axesInfo } = event as { axesInfo?: { axisDim: string; value: number }[] }
     const x = axesInfo?.find((axis) => axis.axisDim === 'x')
-    follow(source, (times) =>
-      x ? { seriesIndex: 0, dataIndex: nearest(times, x.value) } : { currTrigger: 'leave' },
-    )
+    follow(source, (times) => {
+      const dataIndex = x ? nearest(times, x.value) : -1
+      // Grafik tanpa titik tidak punya apa pun untuk ditunjuk.
+      return dataIndex < 0 ? LEAVE : { type: 'updateAxisPointer', seriesIndex: 0, dataIndex }
+    })
   })
   source.on('datazoom', () => {
     const [zoom] = source.getOption().dataZoom as { start: number; end: number }[]
@@ -105,7 +111,7 @@ export default function EChart({
     const activate = () => {
       active = instance
     }
-    const leave = () => follow(instance, () => ({ currTrigger: 'leave' }))
+    const leave = () => follow(instance, () => LEAVE)
     element.addEventListener('pointerenter', activate)
     element.addEventListener('pointerleave', leave)
     const observer = new ResizeObserver(() => instance.resize())
