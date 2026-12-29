@@ -1,0 +1,242 @@
+//! Pengelolaan layanan yang dipantau, riwayatnya, dan alert-nya.
+
+mod common;
+
+use axum::http::StatusCode;
+use common::{TestResult, app};
+use nms_api::users::Role;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+fn website(name: &str) -> Value {
+    json!({"name": name, "kind": "http", "target": "https://contoh.id/masuk"})
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn services_are_managed_by_admins(db: PgPool) -> TestResult {
+    let app = app(db)?;
+    let admin = app.token("admin", Role::Admin).await?;
+    let reply = app
+        .call("POST", "/services", &admin, Some(website("Web Harga")))
+        .await?;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.text);
+    let web = &reply.json;
+    assert_eq!(web["interval_sec"], 60);
+    assert_eq!(
+        (&web["timeout_sec"], &web["retries"]),
+        (&json!(10), &json!(1))
+    );
+    assert_eq!(
+        (&web["enabled"], &web["status"]),
+        (&json!(true), &json!("unknown"))
+    );
+    assert_eq!(
+        (&web["uptime_24h"], &web["recent"]),
+        (&Value::Null, &json!([]))
+    );
+    let path = format!("/services/{}", web["id"].as_str().unwrap_or_default());
+
+    let reply = app
+        .call("POST", "/services", &admin, Some(website("web harga")))
+        .await?;
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    for (change, field) in [
+        (json!({"name": ""}), "name"),
+        (json!({"target": "contoh.id"}), "target"),
+        (json!({"target": "http://127.0.0.1:8080"}), "target"),
+        (json!({"target": "http://169.254.169.254/"}), "target"),
+        (json!({"target": "https://a:b@contoh.id"}), "target"),
+        (json!({"port": 443}), "port"),
+        (json!({"interval_sec": 5}), "interval_sec"),
+        (
+            json!({"interval_sec": 20, "timeout_sec": 30}),
+            "timeout_sec",
+        ),
+        (json!({"retries": 9}), "retries"),
+        (json!({"expected_status": 99}), "expected_status"),
+        (json!({"keyword": ""}), "keyword"),
+    ] {
+        let mut body = website("Lain");
+        for (key, value) in change.as_object().ok_or("bukan objek")? {
+            body[key] = value.clone();
+        }
+        for (method, path, body) in [
+            ("POST", "/services", body),
+            ("PATCH", path.as_str(), change.clone()),
+        ] {
+            let reply = app.call(method, path, &admin, Some(body)).await?;
+            assert_eq!(
+                reply.status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{method} {change}"
+            );
+            assert!(reply.json["error"]["fields"][field].is_string(), "{change}");
+        }
+    }
+    for (body, field) in [
+        (json!({"kind": "tcp", "target": "10.0.0.1"}), "port"),
+        (
+            json!({"kind": "tcp", "target": "10.0.0.1:22", "port": 22}),
+            "target",
+        ),
+        (
+            json!({"kind": "ping", "target": "https://contoh.id"}),
+            "target",
+        ),
+        (
+            json!({"kind": "ping", "target": "10.0.0.1", "keyword": "x"}),
+            "keyword",
+        ),
+        (
+            json!({"kind": "ping", "target": "10.0.0.1", "ignore_tls": true}),
+            "ignore_tls",
+        ),
+    ] {
+        let mut body = body;
+        body["name"] = "Lain".into();
+        let reply = app.call("POST", "/services", &admin, Some(body)).await?;
+        assert!(
+            reply.json["error"]["fields"][field].is_string(),
+            "{}",
+            reply.text
+        );
+    }
+    for body in [
+        json!({"name": "SSH Router", "kind": "tcp", "target": "10.0.0.1", "port": 22}),
+        json!({"name": "Ping Router", "kind": "ping", "target": "router-1"}),
+    ] {
+        let reply = app.call("POST", "/services", &admin, Some(body)).await?;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.text);
+    }
+
+    let patch = json!({"keyword": "Masuk", "expected_status": 200, "enabled": false});
+    let reply = app.call("PATCH", &path, &admin, Some(patch)).await?;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json["name"], "Web Harga");
+    assert_eq!(reply.json["keyword"], "Masuk");
+    let patch = json!({"keyword": null});
+    let reply = app.call("PATCH", &path, &admin, Some(patch)).await?;
+    assert_eq!(reply.json["keyword"], Value::Null);
+    assert_eq!(reply.json["expected_status"], 200);
+    let reply = app
+        .call("GET", "/services?search=ROUTER", &admin, None)
+        .await?;
+    assert_eq!(reply.json["total"], 2);
+    // Yang dijeda paling akhir.
+    let reply = app.call("GET", "/services", &admin, None).await?;
+    assert_eq!(reply.json["items"][2]["name"], "Web Harga");
+    let reply = app.call("GET", "/dashboard/summary", &admin, None).await?;
+    let expected = json!({"total": 3, "up": 0, "down": 0, "unknown": 2, "disabled": 1});
+    assert_eq!(reply.json["services"], expected);
+
+    let checks = format!("{path}/checks");
+    for role in [Role::Operator, Role::Viewer, Role::Technician] {
+        let token = app.token(&format!("{role:?}").to_lowercase(), role).await?;
+        let read = if role == Role::Technician {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::OK
+        };
+        for path in ["/services", &path, &checks] {
+            let reply = app.call("GET", path, &token, None).await?;
+            assert_eq!(reply.status, read, "{role:?} {path}");
+        }
+        for (method, path) in [
+            ("POST", "/services"),
+            ("PATCH", path.as_str()),
+            ("DELETE", path.as_str()),
+        ] {
+            let body = Some(website("Baru"));
+            let body = if method == "PATCH" {
+                Some(json!({}))
+            } else {
+                body
+            };
+            let reply = app.call(method, path, &token, body).await?;
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{role:?} {method}");
+        }
+    }
+    let reply = app.call("GET", "/services", "", None).await?;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+
+    let reply = app.call("DELETE", &path, &admin, None).await?;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    for method in ["GET", "DELETE"] {
+        let reply = app.call(method, &path, &admin, None).await?;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn history_uptime_and_alerts_belong_to_one_service(db: PgPool) -> TestResult {
+    let app = app(db)?;
+    let operator = app.token("operator", Role::Operator).await?;
+    sqlx::raw_sql(
+        "INSERT INTO services (name, kind, target, status, status_since) VALUES
+             ('Web', 'http', 'https://contoh.id', 'down', now()),
+             ('Router', 'ping', '10.0.0.1', 'up', now());
+         INSERT INTO service_checks (service_id, checked_at, ok, latency_ms, error)
+         SELECT id, now() - n * interval '1 minute', n > 1, CASE WHEN n > 1 THEN n END,
+                CASE WHEN n <= 1 THEN 'HTTP 502' END
+         FROM services, generate_series(0, 59) n WHERE name = 'Web';
+         INSERT INTO service_hours (service_id, hour, checks, failures)
+         SELECT id, date_trunc('hour', now(), 'UTC') - age, 100, failures
+         FROM services, (VALUES (interval '1 hour', 10), (interval '3 days', 30),
+                                (interval '20 days', 20), (interval '40 days', 100))
+              AS h (age, failures) WHERE name = 'Web';
+         INSERT INTO alerts (service_id, rule_type, severity, message, dedup_key)
+         SELECT id, 'service_down', 'critical', 'Layanan Web down: HTTP 502', 'uji'
+         FROM services WHERE name = 'Web'",
+    )
+    .execute(&app.db)
+    .await?;
+
+    let reply = app.call("GET", "/services", &operator, None).await?;
+    let web = &reply.json["items"][0];
+    assert_eq!(web["name"], "Web");
+    assert_eq!(web["uptime_24h"], 90.0);
+    assert_eq!(web["uptime_7d"], 80.0);
+    assert_eq!(web["uptime_30d"], 80.0);
+    let recent = web["recent"].as_array().ok_or("tanpa riwayat")?;
+    assert_eq!(recent.len(), 50);
+    assert_eq!(
+        (&recent[0]["ok"], &recent[49]["ok"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(reply.json["items"][1]["uptime_30d"], Value::Null);
+
+    let id = web["id"].as_str().ok_or("tanpa id")?;
+    let path = format!("/services/{id}/checks?bucket=1h");
+    let reply = app.call("GET", &path, &operator, None).await?;
+    let points = reply.json["points"].as_array().ok_or("tanpa titik")?;
+    let failures: i64 = points.iter().filter_map(|p| p["failures"].as_i64()).sum();
+    assert_eq!(failures, 2, "{}", reply.text);
+    let missing = format!("/services/{}/checks", Uuid::new_v4());
+    let reply = app.call("GET", &missing, &operator, None).await?;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+
+    let path = format!("/alerts?service_id={id}");
+    let reply = app.call("GET", &path, &operator, None).await?;
+    assert_eq!(reply.json["total"], 1);
+    let alert = &reply.json["items"][0];
+    assert_eq!(
+        (&alert["service_name"], &alert["device_id"]),
+        (&json!("Web"), &Value::Null)
+    );
+    let other = format!("/alerts?service_id={}", Uuid::new_v4());
+    let reply = app.call("GET", &other, &operator, None).await?;
+    assert_eq!(reply.json["total"], 0);
+    let path = format!("/alerts/{}", alert["id"].as_str().unwrap_or_default());
+    for (action, status) in [
+        ("acknowledge", StatusCode::OK),
+        ("acknowledge", StatusCode::CONFLICT),
+        ("resolve", StatusCode::OK),
+    ] {
+        let path = format!("{path}/{action}");
+        let reply = app.call("POST", &path, &operator, None).await?;
+        assert_eq!(reply.status, status, "{action}: {}", reply.text);
+    }
+    Ok(())
+}

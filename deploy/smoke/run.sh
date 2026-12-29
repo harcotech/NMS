@@ -59,7 +59,7 @@ until grep -q '^SIAP' "$work/out"; do
   kill -0 "$client" 2>/dev/null || { cat "$work/out"; exit 1; }
   sleep 1
 done
-grep -v '^SIAP' "$work/out"
+grep -vE '^(SIAP|SOKET)' "$work/out"
 
 # Trap SNMPv3 dan syslog dari net-snmp, dikirim ulang karena collector memuat perangkat baru tiap 5 detik.
 from_switch() { "${compose[@]}" exec -T snmpd "$@"; }
@@ -128,7 +128,28 @@ for try in $(seq 60); do
   sleep 1
 done
 echo "LOLOS database mati lalu hidup: 20 log utuh dan jalur putus tetap dikabarkan"
+for try in $(seq 60); do
+  if [ "$(grep '^SOKET' "$work/out" | tail -n 1)" = 'SOKET tersambung' ]; then break; fi
+  [ "$try" -lt 60 ] || { echo "GAGAL WebSocket tidak tersambung lagi"; exit 1; }
+  sleep 1
+done
 link_to up
+
+# Layanan: switch kedua dimatikan sebentar, jadi ping ke sana gagal.
+service() { # down|up: tunggu pesan WhatsApp-nya
+  local mark=DOWN try
+  if [ "$1" = up ]; then mark=UP; fi
+  for try in $(seq 60); do
+    if [ "$(messages | grep -cF "[$mark] Ping Simulator 2" || true)" -gt 0 ]; then return 0; fi
+    sleep 1
+  done
+  echo "GAGAL layanan $1 tidak sampai ke WhatsApp"; messages; exit 1
+}
+"${compose[@]}" stop -t 2 snmpd2 >/dev/null 2>&1
+service down
+"${compose[@]}" start snmpd2 >/dev/null 2>&1
+service up
+echo "LOLOS layanan mati lalu hidup: ping dan WhatsApp"
 
 if [ "${1:-}" = beban ]; then . deploy/smoke/load.sh; fi
 

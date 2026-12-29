@@ -128,7 +128,7 @@ async fn forward(db: &PgPool, wake: &Notify) -> Result<(), sqlx::Error> {
     listener.listen(CHANNEL).await?;
     loop {
         let message = listener.recv().await?;
-        if let Ok(Event::Alerts { .. } | Event::Notifications) =
+        if let Ok(Event::Alerts { .. } | Event::ServiceAlerts { .. } | Event::Notifications) =
             serde_json::from_str(message.payload())
         {
             wake.notify_one();

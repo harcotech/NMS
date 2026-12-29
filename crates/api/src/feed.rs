@@ -30,10 +30,11 @@ impl Topic {
         match event {
             Event::Metrics { .. }
             | Event::DeviceStatus { .. }
+            | Event::Service { .. }
             | Event::Notifications
             | Event::Vpn => Self::Dashboard,
             Event::LinkEvent { .. } | Event::LinkStatus { .. } => Self::Links,
-            Event::Alerts { .. } => Self::Alerts,
+            Event::Alerts { .. } | Event::ServiceAlerts { .. } => Self::Alerts,
             Event::Logs => Self::Logs,
         }
     }

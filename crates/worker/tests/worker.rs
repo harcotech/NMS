@@ -556,11 +556,18 @@ async fn retention_covers_every_growing_table(db: PgPool) -> AnyResult<()> {
          SELECT l.id, at, 'up', 'up', 'up', 'polling', false FROM ages, network_links l;
          INSERT INTO notification_outbox (channel_id, dedup_key, payload_json, status, created_at,
                                           sent_at)
-         SELECT c.id, at::text, '{}', 'sent', at, at FROM ages, notification_channels c",
+         SELECT c.id, at::text, '{}', 'sent', at, at FROM ages, notification_channels c;
+         INSERT INTO services (name, kind, target) VALUES ('s', 'ping', 'a');
+         INSERT INTO service_checks (service_id, checked_at, ok)
+         SELECT s.id, at, true FROM ages, services s;
+         INSERT INTO service_hours (service_id, hour, checks, failures)
+         SELECT s.id, now() - make_interval(days => d), 1, 0
+         FROM unnest(ARRAY[60, 399, 401]) d, services s",
     )
     .execute(&db)
     .await?;
-    assert_eq!(retention::prune(&db, 30).await?, 5 * 2);
+    // Ringkasan per jam layanan disimpan lebih lama: hanya yang lewat 400 hari dihapus.
+    assert_eq!(retention::prune(&db, 30).await?, 6 * 2 + 1);
     assert_eq!(retention::prune(&db, 30).await?, 0);
     Ok(())
 }

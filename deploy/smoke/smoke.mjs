@@ -82,7 +82,8 @@ async function findLog() {
   logFound = true
   console.log('LOG diterima')
 }
-await step('WebSocket lewat Nginx', async () => {
+/** Seperti browser: menyambung lagi bila diputus, misalnya karena database mati. */
+async function connect() {
   const { ticket } = (await call('POST', '/auth/ws-ticket')).body
   const socket = new WebSocket(`${api.replace('http', 'ws')}/ws`, ['nms', `ticket.${ticket}`])
   socket.onmessage = (message) => {
@@ -99,7 +100,15 @@ await step('WebSocket lewat Nginx', async () => {
     socket.onopen = done
     socket.onerror = () => fail(new Error('WebSocket gagal dibuka'))
   })
+  socket.onclose = async () => {
+    console.log('SOKET putus')
+    await until('WebSocket tersambung lagi', 60, () => connect().then(() => true, () => false))
+  }
   socket.send(JSON.stringify({ type: 'subscribe', topics: ['dashboard', 'links', 'alerts', 'logs'] }))
+  console.log('SOKET tersambung')
+}
+await step('WebSocket lewat Nginx', async () => {
+  await connect()
   await until('jawaban langganan', 5, () => events.some((e) => e.type === 'subscribed'))
 })
 
@@ -164,6 +173,23 @@ await step('jalur antar dua switch terpantau', async () => {
   const [a_interface_id, b_interface_id] = ports
   const link = await added('/links', { name: 'POP Pamah -> POP Mahadir', a_interface_id, b_interface_id })
   await until('jalur up', 30, async () => (await call('GET', `/links/${link}`)).body.status === 'up')
+})
+
+await step('website, port, dan ping diperiksa dari container worker', async () => {
+  const common = { interval_sec: 20, timeout_sec: 5 }
+  for (const service of [
+    { name: 'Website WAHA', kind: 'http', target: 'http://waha:3000/', keyword: 'WORKING' },
+    { name: 'Port WAHA', kind: 'tcp', target: 'waha', port: 3000 },
+    // run.sh mematikan switch ini.
+    { name: 'Ping Simulator 2', kind: 'ping', target: 'snmpd2' },
+  ]) {
+    const reply = await call('POST', '/services', { ...common, ...service })
+    assert.equal(reply.status, 201, JSON.stringify(reply.body))
+  }
+  await until('semua layanan up', 30, async () => {
+    const { items } = (await call('GET', '/services')).body
+    return items.length === 3 && items.every((s) => s.status === 'up' && s.last_latency_ms > 0)
+  })
 })
 
 await step('banjir permintaan ditahan Nginx, lalu pulih', async () => {

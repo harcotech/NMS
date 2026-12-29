@@ -24,7 +24,7 @@ import { BUCKET_LABEL, type TimeControl } from '@/lib/time-range'
 
 const EChart = lazy(() => import('@/components/echart'))
 
-/** Satu grafik RX dan TX dengan ringkasan dan tabel. Rentangnya dari `TimeBar`. `pick`, `look`, dan `limits` harus tetap antar-render. */
+/** Satu grafik RX dan TX dengan ringkasan dan tabel. Rentangnya dari `TimeBar`. `pick`, `look`, `limits`, dan `outages` harus tetap antar-render. */
 export function SeriesCard<T extends { at: string }, S extends Series<T>>({
   title,
   url,
@@ -35,6 +35,7 @@ export function SeriesCard<T extends { at: string }, S extends Series<T>>({
   columns,
   empty,
   limits,
+  outages,
   children,
   time,
   mirrorable = false,
@@ -48,6 +49,7 @@ export function SeriesCard<T extends { at: string }, S extends Series<T>>({
   columns: { label: string; value: (point: T) => string }[]
   empty: ReactNode
   limits?: (data: S) => Limit[]
+  outages?: (data: S) => [number, number][]
   children?: (data: S) => ReactNode
   time: TimeControl
   /** Sediakan tampilan RX di atas dan TX di bawah garis nol. */
@@ -93,10 +95,11 @@ export function SeriesCard<T extends { at: string }, S extends Series<T>>({
           days={range.hours > 24}
           look={look}
           limits={limits}
+          outages={outages}
           mirror={mirror}
           resets={time.resets}
         />
-        <Summary values={values} look={look} bucket={BUCKET_LABEL[series.bucket]} />
+        <Summary values={values} look={look} bucket={BUCKET_LABEL[series.bucket]} shaded={outages !== undefined} />
       </>
     )
   }
@@ -156,6 +159,7 @@ function Chart<T extends { at: string }, S extends Series<T>>({
   days,
   look,
   limits,
+  outages,
   mirror,
   resets,
   ref,
@@ -167,6 +171,7 @@ function Chart<T extends { at: string }, S extends Series<T>>({
   days: boolean
   look: Look
   limits: ((data: S) => Limit[]) | undefined
+  outages: ((data: S) => [number, number][]) | undefined
   mirror: boolean
   resets: number
   ref: Ref<ChartHandle>
@@ -176,8 +181,17 @@ function Chart<T extends { at: string }, S extends Series<T>>({
     const points = chartPoints(series, pollIntervalSec, pick)
     const domain: [number, number] = [Date.parse(series.from), Date.parse(series.to)]
     return (palette: Palette) =>
-      seriesOption({ points, domain, days, look, limits: limits?.(series) ?? [], palette, mirror })
-  }, [series, pollIntervalSec, pick, days, look, limits, mirror])
+      seriesOption({
+        points,
+        domain,
+        days,
+        look,
+        limits: limits?.(series) ?? [],
+        outages: outages?.(series) ?? [],
+        palette,
+        mirror,
+      })
+  }, [series, pollIntervalSec, pick, days, look, limits, outages, mirror])
   return (
     <Suspense fallback={<Skeleton className="h-80 w-full" />}>
       <EChart
@@ -191,10 +205,22 @@ function Chart<T extends { at: string }, S extends Series<T>>({
   )
 }
 
-function Summary({ values, look, bucket }: { values: Picked[]; look: Look; bucket: string }) {
+function Summary({
+  values,
+  look,
+  bucket,
+  shaded,
+}: {
+  values: Picked[]
+  look: Look
+  bucket: string
+  shaded: boolean
+}) {
   const rows = [
     { name: look.names.rx, color: 'bg-chart-1', data: stats(values.map((v) => v.rx), values.map((v) => v.rxMin)) },
-    { name: look.names.tx, color: 'bg-chart-2', data: stats(values.map((v) => v.tx)) },
+    ...(look.names.tx === undefined
+      ? []
+      : [{ name: look.names.tx, color: 'bg-chart-2', data: stats(values.map((v) => v.tx)) }]),
   ]
   return (
     <div className="mt-2 space-y-1">
@@ -224,7 +250,10 @@ function Summary({ values, look, bucket }: { values: Picked[]; look: Look; bucke
           ))}
         </TableBody>
       </Table>
-      <p className="text-xs text-muted-foreground">Untuk seluruh rentang, dari rata-rata tiap {bucket}.</p>
+      <p className="text-xs text-muted-foreground">
+        Untuk seluruh rentang, dari rata-rata tiap {bucket}.
+        {shaded && ' Arsiran merah: ada pemeriksaan yang gagal.'}
+      </p>
     </div>
   )
 }

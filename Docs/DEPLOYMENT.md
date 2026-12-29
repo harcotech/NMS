@@ -135,6 +135,19 @@ sudo docker compose exec worker nms-worker test-notify
 - WAHA adalah jalur tidak resmi, jadi nomornya bisa diblokir WhatsApp. Pakai nomor khusus, bukan nomor utama bisnis.
 - Dengan `http://`, API key lewat tanpa enkripsi. Pakai `https://` bila WAHA berada di luar jaringan sendiri.
 
+### Layanan (website, port, dan ping)
+
+Menu **Layanan** memeriksa website, port TCP, dan ping dari server NMS, lalu mengirim `[DOWN]` dan `[UP]` ke grup yang
+sama. Sertifikat HTTPS yang hampir habis juga dikabarkan.
+
+- Yang bisa dicapai sama dengan jangkauan server: internet, dan jaringan di balik VPN. Config site buatan NMS hanya
+  membuka SNMP dan ping di router, jadi pemeriksaan website atau port di balik VPN butuh aturan firewall tambahan di sana.
+- Untuk aplikasi di server yang sama, pakai domainnya. `localhost` menunjuk ke container NMS sendiri, jadi ditolak.
+- Jangan menaruh token di URL; alamatnya terlihat oleh semua pengguna NMS selain teknisi.
+- Bila server NMS atau internetnya mati, tidak ada pesan yang terkirim. Pantau NMS dari tempat lain bila itu penting.
+- `NMS tidak bisa mengirim ping`: sysctl `net.ipv4.ping_group_range` di container tidak mencakup uid 10001. Bawaan Docker
+  sudah mengizinkannya.
+
 ### Jalur antar-switch dan redaman SFP
 
 - Laporan port putus dari `collector` langsung diperiksa ulang ke kedua switch. Tanpa collector, perubahan baru diketahui
@@ -255,5 +268,5 @@ sudo docker compose up -d --wait
 
 `deploy/smoke/run.sh` membangun semua image dan menguji stack lengkap dengan simulator, memakai proyek serta volume
 sementara (`nms-smoke`) di port 18080 dan 18443. Data produksi tidak tersentuh. Yang diuji termasuk dua switch simulasi yang
-putus sampai pesannya tiba di gateway WhatsApp tiruan, dan database yang mati di tengah jalan. Tambahkan `beban` untuk
+putus sampai pesannya tiba di gateway WhatsApp tiruan, layanan yang mati lalu hidup, dan database yang mati di tengah jalan. Tambahkan `beban` untuk
 mengukur pencarian log dan banjir syslog; jumlah log diatur `LOG_ROWS` (bawaan 200.000). Jangan dijalankan di server produksi: port-nya sama.

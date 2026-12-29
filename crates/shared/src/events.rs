@@ -60,6 +60,14 @@ pub enum Event {
     Alerts {
         device_id: Uuid,
     },
+    /// Layanan ini baru diperiksa, atau pengaturannya berubah.
+    Service {
+        service_id: Uuid,
+    },
+    /// Alert layanan ini dibuat, di-acknowledge, atau selesai.
+    ServiceAlerts {
+        service_id: Uuid,
+    },
 }
 
 /// Di dalam transaksi, event baru terkirim saat commit.

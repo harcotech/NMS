@@ -311,10 +311,13 @@ export interface Series<T> {
   points: T[]
 }
 
+/** Alert berasal dari perangkat atau dari layanan. */
 export interface Alert {
   id: string
-  device_id: string
-  device_name: string
+  device_id: string | null
+  device_name: string | null
+  service_id: string | null
+  service_name: string | null
   interface_id: string | null
   if_name: string | null
   rule_type: string
@@ -325,6 +328,58 @@ export interface Alert {
   acknowledged_by: string | null
   acknowledged_at: string | null
   resolved_at: string | null
+}
+
+export interface StatusCounts {
+  total: number
+  up: number
+  down: number
+  unknown: number
+  disabled: number
+}
+
+export type ServiceKind = 'http' | 'tcp' | 'ping'
+
+export interface Beat {
+  at: string
+  ok: boolean
+  latency_ms: number | null
+}
+
+/** Website, port, atau alamat ping yang diperiksa dari server NMS. */
+export interface Service {
+  id: string
+  name: string
+  kind: ServiceKind
+  target: string
+  port: number | null
+  keyword: string | null
+  expected_status: number | null
+  ignore_tls: boolean
+  interval_sec: number
+  timeout_sec: number
+  retries: number
+  enabled: boolean
+  status: 'up' | 'down' | 'unknown'
+  status_since: string | null
+  last_checked_at: string | null
+  last_latency_ms: number | null
+  last_error: string | null
+  cert_expires_at: string | null
+  /** Persen pemeriksaan yang berhasil. */
+  uptime_24h: number | null
+  uptime_7d: number | null
+  uptime_30d: number | null
+  /** Paling lama lebih dulu. */
+  recent: Beat[]
+}
+
+export interface CheckPoint {
+  at: string
+  latency_ms: number | null
+  latency_ms_max: number | null
+  uptime_percent: number
+  failures: number
 }
 
 export interface Summary {
@@ -346,7 +401,8 @@ export interface Summary {
   links: { total: number; up: number; down: number; degraded: number; unknown: number; disabled: number }
   optical_warnings: { critical: number; warning: number }
   system: { component: string; status: string; last_heartbeat_at: string | null }[]
-  devices: { total: number; up: number; down: number; unknown: number; disabled: number }
+  devices: StatusCounts
+  services: StatusCounts
   active_alerts: Record<Severity, number>
   /** `gateways`: kanal yang aktif. Nol berarti gangguan tidak dikirim ke mana pun. */
   notifications: { failed: number; dead: number; gateways: number; gateways_down: number; gateways_unchecked: number }

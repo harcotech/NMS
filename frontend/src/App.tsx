@@ -24,6 +24,8 @@ const OpticsPage = lazy(() => import('@/pages/optics').then((m) => ({ default: m
 const VpnPage = lazy(() => import('@/pages/vpn').then((m) => ({ default: m.VpnPage })))
 const TechnicianPage = lazy(() => import('@/pages/technician').then((m) => ({ default: m.TechnicianPage })))
 const UpdatePage = lazy(() => import('@/pages/update').then((m) => ({ default: m.UpdatePage })))
+const ServicesPage = lazy(() => import('@/pages/services').then((m) => ({ default: m.ServicesPage })))
+const ServicePage = lazy(() => import('@/pages/service').then((m) => ({ default: m.ServicePage })))
 const DevicePage = lazy(() => import('@/pages/device').then((m) => ({ default: m.DevicePage })))
 
 export default function App() {
@@ -73,6 +75,8 @@ function SignedIn() {
             <Route path="devices/:id" element={<DevicePage />} />
             <Route path="links" element={<LinksPage />} />
             <Route path="links/:id" element={<LinkPage />} />
+            <Route path="services" element={<ServicesPage />} />
+            <Route path="services/:id" element={<ServicePage />} />
             <Route path="optics" element={<OpticsPage />} />
             <Route path="logs" element={<LogsPage />} />
             <Route path="alerts" element={<AlertsPage />} />

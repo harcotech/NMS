@@ -146,7 +146,7 @@ fn start_due(
 
 /// Jadwal berikutnya tetap pada kelipatan interval dari jadwal pertama, seberapa pun terlambatnya polling ini.
 /// Yang jaraknya kurang dari seperempat interval dilewati, supaya laju tidak dihitung dari jeda yang terlalu pendek.
-fn next_due(due: Instant, now: Instant, period: Duration) -> Instant {
+pub(crate) fn next_due(due: Instant, now: Instant, period: Duration) -> Instant {
     let mut next = due + period;
     while next < now + period / 4 {
         next += period;

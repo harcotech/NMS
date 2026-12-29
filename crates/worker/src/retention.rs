@@ -33,6 +33,12 @@ pub async fn prune(db: &PgPool, days: u16) -> Result<u64, sqlx::Error> {
              WHERE collected_at < now() - make_interval(days => $1) LIMIT $2)",
         "DELETE FROM network_link_events WHERE id IN (SELECT id FROM network_link_events
              WHERE at < now() - make_interval(days => $1) LIMIT $2)",
+        "DELETE FROM service_checks WHERE id IN (SELECT id FROM service_checks
+             WHERE checked_at < now() - make_interval(days => $1) LIMIT $2)",
+        // Ringkasan per jam kecil dan dipakai untuk uptime 30 hari, jadi disimpan minimal setahun lebih.
+        "DELETE FROM service_hours WHERE (service_id, hour) IN (SELECT service_id, hour
+             FROM service_hours WHERE hour < now() - make_interval(days => greatest($1, 400))
+             LIMIT $2)",
         // Catatan milik alert yang masih aktif mencegah pesannya terkirim dua kali.
         "DELETE FROM notification_outbox WHERE id IN (SELECT o.id FROM notification_outbox o
              LEFT JOIN alerts a ON a.id = o.alert_id

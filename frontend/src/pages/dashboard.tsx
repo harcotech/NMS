@@ -29,10 +29,10 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { type Alert, api, type Page, type Summary } from '@/lib/api'
+import { type Alert, api, type Page, type StatusCounts, type Summary } from '@/lib/api'
 import { usePermissions } from '@/lib/auth'
 import { useSummary } from '@/lib/summary'
-import { ago, bps, number } from '@/lib/format'
+import { ago, alertUrl, bps, number } from '@/lib/format'
 
 export function DashboardPage() {
   const summary = useSummary()
@@ -53,14 +53,20 @@ export function DashboardPage() {
             <NotificationTrouble data={data.notifications} />
             <Kpis data={data} />
             {data.devices.total === 0 ? (
-              <FirstDevice />
+              <>
+                {data.services.total > 0 && <ServiceStatus counts={data.services} />}
+                <FirstDevice />
+              </>
             ) : (
               <>
                 <LinkBoard />
                 <div className="grid items-start gap-5 lg:grid-cols-3">
                   <PopStatus pops={data.pops} />
                   <SystemStatus data={data} />
-                  <DeviceStatus devices={data.devices} />
+                  <div className="space-y-5">
+                    <StatusCard title="Status perangkat" counts={data.devices} idle="Nonaktif" />
+                    {data.services.total > 0 && <ServiceStatus counts={data.services} />}
+                  </div>
                 </div>
                 <TopInterfaces rows={data.top_interfaces} />
               </>
@@ -86,7 +92,7 @@ export function DashboardPage() {
                     {items.map((alert) => (
                       <li key={alert.id} className="flex flex-wrap items-center gap-2 py-2">
                         <SeverityBadge severity={alert.severity} />
-                        <Link to={`/devices/${alert.device_id}`} className="hover:underline">
+                        <Link to={alertUrl(alert)} className="hover:underline">
                           {alert.message}
                         </Link>
                         <span className="ml-auto text-muted-foreground">{ago(alert.triggered_at)}</span>
@@ -156,19 +162,23 @@ function FirstDevice() {
   )
 }
 
+function ServiceStatus({ counts }: { counts: StatusCounts }) {
+  return <StatusCard title="Status layanan" counts={counts} idle="Dijeda" />
+}
+
 /** Warna status tetap sama di kedua tema; angka dan label selalu tampil di sampingnya. */
-function DeviceStatus({ devices }: { devices: Summary['devices'] }) {
+function StatusCard({ title, counts, idle }: { title: string; counts: StatusCounts; idle: string }) {
   const parts = [
-    { label: 'Up', count: devices.up, color: 'bg-[#0ca30c]' },
-    { label: 'Down', count: devices.down, color: 'bg-[#d03b3b]' },
-    { label: 'Belum diketahui', count: devices.unknown, color: 'bg-slate-500' },
-    { label: 'Nonaktif', count: devices.disabled, color: 'bg-slate-300 dark:bg-slate-700' },
+    { label: 'Up', count: counts.up, color: 'bg-[#0ca30c]' },
+    { label: 'Down', count: counts.down, color: 'bg-[#d03b3b]' },
+    { label: 'Belum diketahui', count: counts.unknown, color: 'bg-slate-500' },
+    { label: idle, count: counts.disabled, color: 'bg-slate-300 dark:bg-slate-700' },
   ]
   return (
     <Card>
       <CardHeader>
         <CardTitle>
-          <h2>Status perangkat</h2>
+          <h2>{title}</h2>
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">

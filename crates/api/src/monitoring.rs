@@ -33,11 +33,12 @@ pub struct Summary {
     timezone: String,
     pops: PopList,
     links: LinkCounts,
+    services: StatusCounts,
     /// Port dengan alert redaman aktif.
     optical_warnings: OpticalCounts,
     system: Vec<Component>,
     notifications: Notifications,
-    devices: DeviceCounts,
+    devices: StatusCounts,
     active_alerts: AlertCounts,
     traffic: Traffic,
     top_interfaces: Vec<TopInterface>,
@@ -92,7 +93,7 @@ struct Component {
 }
 
 #[derive(Serialize, sqlx::FromRow)]
-struct DeviceCounts {
+struct StatusCounts {
     total: i64,
     up: i64,
     down: i64,
@@ -279,6 +280,16 @@ pub async fn summary(_: CurrentUser, State(state): State<AppState>) -> ApiResult
     )
     .fetch_one(&state.db)
     .await?;
+    let services = sqlx::query_as(
+        "SELECT count(*) AS total,
+                count(*) FILTER (WHERE enabled AND status = 'up') AS up,
+                count(*) FILTER (WHERE enabled AND status = 'down') AS down,
+                count(*) FILTER (WHERE enabled AND status = 'unknown') AS unknown,
+                count(*) FILTER (WHERE NOT enabled) AS disabled
+         FROM services",
+    )
+    .fetch_one(&state.db)
+    .await?;
     // Worker selalu harus ada. Collector opsional, jadi baru muncul setelah pernah berjalan.
     let system = sqlx::query_as(
         "SELECT c.component, h.last_heartbeat_at,
@@ -296,6 +307,7 @@ pub async fn summary(_: CurrentUser, State(state): State<AppState>) -> ApiResult
         timezone: state.timezone.name().to_owned(),
         pops,
         links,
+        services,
         optical_warnings,
         system,
         notifications,
@@ -414,7 +426,7 @@ macro_rules! select_interface {
     };
 }
 
-async fn require(db: &PgPool, query: &'static str, id: Uuid) -> ApiResult<()> {
+pub async fn require(db: &PgPool, query: &'static str, id: Uuid) -> ApiResult<()> {
     sqlx::query_scalar::<_, bool>(query)
         .bind(id)
         .fetch_one(db)

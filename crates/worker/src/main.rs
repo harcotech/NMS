@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use nms_shared::config::{WorkerConfig, load_dotenv};
 use nms_shared::{channels, db, shutdown, telemetry};
+use nms_worker::checks::Checker;
 use nms_worker::notify::{self, Dispatcher};
 use nms_worker::poll::Poller;
-use nms_worker::{gateway, probes, retention, scheduler, verify};
+use nms_worker::{gateway, probes, retention, scheduler, services, verify};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -46,6 +47,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let watcher = tokio::spawn(notify::watch_health(dispatcher));
     let verifier = tokio::spawn(verify::run(poller.clone()));
     let prober = tokio::spawn(probes::run(poller.db.clone(), poller.cipher.clone()));
+    let checker = Checker::new(nms_shared::services::is_allowed_address)?;
+    let watchman = tokio::spawn(services::run(
+        poller.db.clone(),
+        poller.zone.clone(),
+        checker,
+    ));
     let cleaner = tokio::spawn(retention::run(poller.db.clone(), config.retention_days));
     tracing::info!(max_concurrency = config.max_concurrency, "worker berjalan");
     scheduler::run(poller, config.max_concurrency, config.heartbeat, async {
@@ -55,6 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })
     .await;
     cleaner.abort();
+    watchman.abort();
     prober.abort();
     verifier.abort();
     watcher.abort();

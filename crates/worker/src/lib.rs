@@ -1,3 +1,4 @@
+pub mod checks;
 pub mod correlate;
 pub mod gateway;
 pub mod notify;
@@ -8,5 +9,6 @@ pub mod rate;
 pub mod retention;
 pub mod rules;
 pub mod scheduler;
+pub mod services;
 pub mod store;
 pub mod verify;

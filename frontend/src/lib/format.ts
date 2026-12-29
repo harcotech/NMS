@@ -1,7 +1,7 @@
 import { formatDistanceToNow } from 'date-fns'
 import { id } from 'date-fns/locale'
 
-import type { AlertStatus, Device } from '@/lib/api'
+import type { Alert, AlertStatus, Device } from '@/lib/api'
 
 const NONE = '-'
 
@@ -9,6 +9,10 @@ export const ALERT_STATUS: Record<AlertStatus, string> = {
   open: 'Terbuka',
   acknowledged: 'Diakui',
   resolved: 'Selesai',
+}
+
+export function alertUrl({ device_id, service_id }: Pick<Alert, 'device_id' | 'service_id'>): string {
+  return service_id ? `/services/${service_id}` : `/devices/${device_id}`
 }
 
 export function bps(value: number | null | undefined): string {
@@ -22,6 +26,10 @@ export function bps(value: number | null | undefined): string {
   }
   const digits = unit === 0 || scaled >= 100 ? 0 : 1
   return `${number(scaled, digits)} ${units[unit]}`
+}
+
+export function latency(ms: number | null | undefined): string {
+  return ms == null ? NONE : `${number(ms, ms < 10 ? 1 : 0)} ms`
 }
 
 export function bytes(value: number): string {

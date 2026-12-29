@@ -6,13 +6,16 @@ import {
   CircleX,
   Info,
   type LucideIcon,
+  ShieldAlert,
   TriangleAlert,
   Wrench,
 } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { stamp } from '@/lib/format'
-import type { Delivery, Device, NetworkLink, OpticalStatus, Severity } from '@/lib/api'
+import { useNow } from '@/lib/now'
+import { certDays } from '@/lib/services'
+import type { Delivery, Device, NetworkLink, OpticalStatus, Service, Severity } from '@/lib/api'
 
 interface Look {
   icon: LucideIcon
@@ -49,6 +52,27 @@ export function DeviceBadge({ device }: { device: Pick<Device, 'status' | 'enabl
     return <StatusBadge icon={CircleMinus} label="Nonaktif" className={PLAIN} />
   }
   return <StatusBadge {...DEVICE[device.status]} />
+}
+
+export function ServiceBadge({ service }: { service: Pick<Service, 'status' | 'enabled' | 'last_error'> }) {
+  if (!service.enabled) return <StatusBadge icon={CircleMinus} label="Dijeda" className={PLAIN} />
+  if (service.status === 'unknown') {
+    const label = service.last_error ? 'Tidak bisa diperiksa' : 'Belum diperiksa'
+    return <StatusBadge icon={CircleHelp} label={label} className={service.last_error ? WARN : PLAIN} />
+  }
+  return <StatusBadge {...DEVICE[service.status]} />
+}
+
+/** Sama dengan batas alert di worker. */
+const CERT_WARNING_DAYS = 14
+const CERT_CRITICAL_DAYS = 7
+
+/** Hanya tampil bila sertifikatnya hampir habis. */
+export function CertificateBadge({ service }: { service: Pick<Service, 'cert_expires_at' | 'ignore_tls'> }) {
+  const days = certDays(service, useNow(60_000))
+  if (days === null || days > CERT_WARNING_DAYS || service.ignore_tls) return null
+  const label = days < 0 ? 'Sertifikat kedaluwarsa' : `Sertifikat habis dalam ${days} hari`
+  return <StatusBadge icon={ShieldAlert} label={label} className={days <= CERT_CRITICAL_DAYS ? BAD : WARN} />
 }
 
 const SEVERITY: Record<Severity, Look> = {

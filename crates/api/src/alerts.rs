@@ -34,8 +34,11 @@ enum AlertStatus {
 #[derive(Serialize, sqlx::FromRow)]
 pub struct Alert {
     id: Uuid,
-    device_id: Uuid,
-    device_name: String,
+    /// Alert berasal dari perangkat atau dari layanan, jadi salah satunya selalu kosong.
+    device_id: Option<Uuid>,
+    device_name: Option<String>,
+    service_id: Option<Uuid>,
+    service_name: Option<String>,
     interface_id: Option<Uuid>,
     if_name: Option<String>,
     rule_type: String,
@@ -90,16 +93,19 @@ pub struct Filter {
     status: Option<StatusFilter>,
     severity: Option<Severity>,
     device_id: Option<Uuid>,
+    service_id: Option<Uuid>,
 }
 
 macro_rules! select_alert {
     ($tail:literal) => {
         concat!(
-            "SELECT a.id, a.device_id, d.name AS device_name, a.interface_id,
+            "SELECT a.id, a.device_id, d.name AS device_name, a.service_id,
+                    s.name AS service_name, a.interface_id,
                     coalesce(i.if_name, i.if_descr) AS if_name, a.rule_type, a.severity,
                     a.status, a.message, a.triggered_at, u.username AS acknowledged_by,
                     a.acknowledged_at, a.resolved_at
-             FROM alerts a JOIN devices d ON d.id = a.device_id
+             FROM alerts a LEFT JOIN devices d ON d.id = a.device_id
+             LEFT JOIN services s ON s.id = a.service_id
              LEFT JOIN interfaces i ON i.id = a.interface_id
              LEFT JOIN users u ON u.id = a.acknowledged_by ",
             $tail
@@ -111,7 +117,8 @@ macro_rules! matching {
     () => {
         "WHERE ($1::text[] IS NULL OR a.status = ANY($1))
            AND ($2::text IS NULL OR a.severity = $2)
-           AND ($3::uuid IS NULL OR a.device_id = $3) "
+           AND ($3::uuid IS NULL OR a.device_id = $3)
+           AND ($4::uuid IS NULL OR a.service_id = $4) "
     };
 }
 
@@ -123,7 +130,7 @@ pub async fn list(
     const ITEMS: &str = concat!(
         select_alert!(""),
         matching!(),
-        "ORDER BY a.triggered_at DESC, a.id LIMIT $4 OFFSET $5"
+        "ORDER BY a.triggered_at DESC, a.id LIMIT $5 OFFSET $6"
     );
     const TOTAL: &str = concat!("SELECT count(*) FROM alerts a ", matching!());
     let statuses = filter.status.map(StatusFilter::statuses);
@@ -131,6 +138,7 @@ pub async fn list(
         .bind(&statuses)
         .bind(filter.severity)
         .bind(filter.device_id)
+        .bind(filter.service_id)
         .bind(filter.limit)
         .bind(filter.offset)
         .fetch_all(&state.db)
@@ -139,6 +147,7 @@ pub async fn list(
         .bind(&statuses)
         .bind(filter.severity)
         .bind(filter.device_id)
+        .bind(filter.service_id)
         .fetch_one(&state.db)
         .await?;
     Ok(Json(AlertList { items, total }))
@@ -154,7 +163,7 @@ pub async fn acknowledge(
         &actor,
         id,
         "UPDATE alerts SET status = 'acknowledged', acknowledged_by = $2, acknowledged_at = now()
-         WHERE id = $1 AND status = 'open' RETURNING device_id",
+         WHERE id = $1 AND status = 'open'",
         "alert sudah di-acknowledge atau selesai",
     )
     .await
@@ -173,7 +182,7 @@ pub async fn resolve(
         "UPDATE alerts SET status = 'resolved', resolved_at = now(),
              acknowledged_by = coalesce(acknowledged_by, $2),
              acknowledged_at = coalesce(acknowledged_at, now())
-         WHERE id = $1 AND status <> 'resolved' RETURNING device_id",
+         WHERE id = $1 AND status <> 'resolved'",
         "alert sudah selesai",
     )
     .await
@@ -187,18 +196,26 @@ async fn change(
     conflict: &'static str,
 ) -> ApiResult<Json<Alert>> {
     let mut tx = state.db.begin().await?;
-    let device: Option<Uuid> = sqlx::query_scalar(update)
+    let changed = sqlx::query(update)
         .bind(id)
         .bind(actor.id)
-        .fetch_optional(&mut *tx)
-        .await?;
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
     let alert: Alert = sqlx::query_as(select_alert!("WHERE a.id = $1"))
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(ApiError::NotFound)?;
-    let device_id = device.ok_or(ApiError::Conflict(conflict))?;
-    publish(&mut *tx, &Event::Alerts { device_id }).await?;
+    if changed == 0 {
+        return Err(ApiError::Conflict(conflict));
+    }
+    if let Some(device_id) = alert.device_id {
+        publish(&mut *tx, &Event::Alerts { device_id }).await?;
+    }
+    if let Some(service_id) = alert.service_id {
+        publish(&mut *tx, &Event::ServiceAlerts { service_id }).await?;
+    }
     tx.commit().await?;
     tracing::info!(actor = %actor.id, alert = %id, status = ?alert.status, "alert diubah");
     Ok(Json(alert))

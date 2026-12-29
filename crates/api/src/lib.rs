@@ -17,6 +17,7 @@ mod optics;
 pub mod password;
 mod pops;
 mod reports;
+mod services;
 mod system_update;
 pub mod users;
 mod vpn;
@@ -106,6 +107,14 @@ pub fn router(state: AppState, cors: CorsLayer) -> Router {
         .route("/dashboard/summary", get(monitoring::summary))
         .route("/dashboard/devices", get(monitoring::board_devices))
         .route("/reports/availability", get(reports::availability))
+        .route("/services", get(services::list).post(services::create))
+        .route(
+            "/services/{id}",
+            get(services::get)
+                .patch(services::update)
+                .delete(services::delete),
+        )
+        .route("/services/{id}/checks", get(services::checks))
         .route("/alerts", get(alerts::list))
         .route("/alerts/{id}/acknowledge", post(alerts::acknowledge))
         .route("/alerts/{id}/resolve", post(alerts::resolve))

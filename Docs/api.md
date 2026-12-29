@@ -51,7 +51,12 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `GET /dashboard/summary` | semua | lihat Ringkasan dashboard |
 | `GET /dashboard/devices` | semua | perangkat aktif: nama, POP, dan status, tanpa alamat atau SNMP |
 | `GET /reports/availability` | semua | `from`, `to`; ketersediaan dan jumlah gangguan tiap perangkat |
-| `GET /alerts` | semua | `status`, `severity`, `device_id`, `limit`, `offset` |
+| `GET /services` | semua kecuali teknisi | layanan yang dipantau, yang down lebih dulu; `search`, `limit`, `offset`. Lihat Layanan |
+| `POST /services` | admin | `{name, kind, target, port?, keyword?, expected_status?, ignore_tls?, interval_sec?, timeout_sec?, retries?, enabled?}` |
+| `GET /services/{id}` | semua kecuali teknisi | |
+| `PATCH, DELETE /services/{id}` | admin | `kind` tidak bisa diubah. `enabled: false` menjeda dan menutup alert-nya; menghapus ikut menghapus riwayatnya |
+| `GET /services/{id}/checks` | semua kecuali teknisi | `from`, `to`, `bucket`; `latency_ms`, `latency_ms_max`, `uptime_percent`, dan `failures` per bucket |
+| `GET /alerts` | semua | `status`, `severity`, `device_id`, `service_id`, `limit`, `offset`. Tiap alert milik satu perangkat (`device_id`) atau satu layanan (`service_id`); yang lain `null` |
 | `POST /alerts/{id}/acknowledge` | operator | |
 | `POST /alerts/{id}/resolve` | operator | |
 | `GET /notifications/channels` | operator | keadaan gateway di `healthy` dan `health_detail` |
@@ -76,7 +81,7 @@ Daftar menjawab `{items, total}`, kecuali yang memakai `cursor`: `{items, next_c
 
 ## Ringkasan dashboard
 
-- `devices`, `links`, `active_alerts`, `traffic`, `top_interfaces`, dan `notifications`.
+- `devices`, `services`, `links`, `active_alerts`, `traffic`, `top_interfaces`, dan `notifications`.
 - `timezone`: `APP_TIMEZONE`, dipakai web untuk semua jam.
 - `pops`: `{total, items}`, yang bermasalah lebih dulu, paling banyak 100. `status`: `down` (semua perangkat mati),
   `degraded` (sebagian mati, atau ada jalur yang `down` atau `degraded`), `up`, atau `unknown`.
@@ -108,6 +113,30 @@ Daftar menjawab `{items, total}`, kecuali yang memakai `cursor`: `{items, next_c
 - `maintenance_until` bernilai `null` bila tidak sedang maintenance. Selama maintenance, alert tetap dicatat tetapi
   pesan WhatsApp ditahan. Maintenance jalur menahan alert kedua portnya. Alert yang masih terbuka dikirim setelah
   maintenance berakhir.
+
+## Layanan
+
+Diperiksa worker dari server NMS, bukan dari browser.
+
+| `kind` | `target` | Dianggap up bila |
+| --- | --- | --- |
+| `http` | URL `http://` atau `https://`, tanpa username dan password | status 200–299, atau sama dengan `expected_status`; berisi `keyword` bila diisi; sertifikat HTTPS sah kecuali `ignore_tls` |
+| `tcp` | host atau IP, dengan `port` | koneksi terbuka |
+| `ping` | host atau IP | ada jawaban |
+
+- `interval_sec` 20–86400 (bawaan 60), `timeout_sec` 1–60 (bawaan 10) dan tidak melebihi interval, `retries` 0–5 (bawaan 1).
+  Layanan baru dinyatakan `down` setelah semua cek ulang, berjarak 3 detik, juga gagal.
+- Pengalihan diikuti paling banyak lima kali, kecuali `expected_status` berupa 3xx. `keyword` dicari di 1 MiB pertama.
+- Alamat loopback, link-local (169.254.x.x), multicast, dan broadcast ditolak, juga bila didapat dari DNS atau pengalihan.
+  Alamat LAN dan VPN diizinkan.
+- `status`: `unknown` sampai pemeriksaan pertama dan selama dijeda. `last_error` adalah sebab kegagalan terakhir.
+- `uptime_24h`, `uptime_7d`, dan `uptime_30d` adalah persen pemeriksaan yang berhasil, `null` bila belum ada. `recent`: 50
+  pemeriksaan terakhir, yang paling lama lebih dulu.
+- Alert: `service_down` (`critical`), dan `certificate_expiry` untuk sertifikat yang habis dalam 14 hari (`warning`) atau
+  7 hari (`critical`).
+  Alert sertifikat yang tertutup sendiri (dijeda, atau server lain di alamat itu memakai sertifikat berbeda) dibuka lagi
+  paling sering sekali sehari; yang sudah di-acknowledge atau diselesaikan pengguna tidak, sampai tingkatnya naik.
+- Hasil tiap pemeriksaan disimpan selama `METRICS_RETENTION_DAYS`, sedangkan ringkasan per jam selama 400 hari.
 
 ## Notifikasi
 
@@ -161,6 +190,8 @@ Pesan hanya penunjuk apa yang berubah. Klien mengambil datanya lewat REST, jadi 
 | `{"type":"metrics","device_id"}` | dashboard | ada sampel baru |
 | `{"type":"device_status","device_id","status"}` | dashboard | status perangkat berubah |
 | `{"type":"alerts","device_id"}` | alerts | alert perangkat ini berubah |
+| `{"type":"service","service_id"}` | dashboard | layanan ini selesai diperiksa, atau pengaturannya berubah |
+| `{"type":"service_alerts","service_id"}` | alerts | alert layanan ini berubah |
 | `{"type":"link_event","device_id","interface_id","state","source","at"}` | links | perangkat melaporkan port `up` atau `down` lewat `trap` atau `syslog`; belum diverifikasi. `interface_id` `null` bila portnya belum dikenal |
 | `{"type":"link_status","link_id","status"}` | links | status jalur berubah, sudah diverifikasi ke kedua sisinya |
 | `{"type":"notifications"}` | dashboard | antrean notifikasi atau keadaan gateway berubah |

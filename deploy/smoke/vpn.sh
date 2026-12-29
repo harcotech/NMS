@@ -91,6 +91,11 @@ echo "LOLOS Uji SNMP dari web sampai ke switch di balik VPN"
 up() { [ "$(call GET "/devices/$device" | field status)" = up ]; }
 wait_for 40 "polling worker lewat VPN" up
 
+# Ping dikirim worker tanpa hak khusus, dari jaringan milik gateway.
+service=$(call POST /services '{"name":"Ping switch","kind":"ping","target":"192.168.77.10","interval_sec":20,"timeout_sec":5}' | field id)
+answered() { [ "$(call GET "/services/$service" | field status)" = up ]; }
+wait_for 30 "ping ke switch di balik VPN" answered
+
 send() {
   "${compose[@]}" exec -T site-switch snmptrap -v2c -c public 10.99.10.1:162 '' \
     1.3.6.1.6.3.1.1.5.3 1.3.6.1.2.1.2.2.1.1.1 i 1

@@ -1,6 +1,6 @@
 import type { Bucket, Series } from '@/lib/api'
 
-const BUCKET_MS: Record<Bucket, number> = {
+export const BUCKET_MS: Record<Bucket, number> = {
   '1m': 60_000,
   '5m': 300_000,
   '1h': 3_600_000,

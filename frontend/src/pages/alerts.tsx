@@ -18,7 +18,7 @@ import {
 } from '@/components/ui/table'
 import { type Alert, type AlertStatus, api, type Page, type Severity } from '@/lib/api'
 import { usePermissions } from '@/lib/auth'
-import { ALERT_STATUS, dateTime } from '@/lib/format'
+import { ALERT_STATUS, alertUrl, dateTime } from '@/lib/format'
 
 const LIMIT = 25
 type StatusFilter = AlertStatus | 'active' | 'all'
@@ -118,7 +118,7 @@ export function AlertsPage() {
                           <SeverityBadge severity={alert.severity} />
                         </TableCell>
                         <TableCell className="whitespace-normal">
-                          <Link to={`/devices/${alert.device_id}`} className="hover:underline">
+                          <Link to={alertUrl(alert)} className="hover:underline">
                             {alert.message}
                           </Link>
                         </TableCell>

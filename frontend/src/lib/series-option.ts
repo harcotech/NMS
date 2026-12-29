@@ -18,6 +18,8 @@ export type ChartOption = ComposeOption<
   | TooltipComponentOption
 >
 
+type Area = NonNullable<NonNullable<LineSeriesOption['markArea']>['data']>[number]
+
 export interface Limit {
   value: number
   label: string
@@ -27,7 +29,8 @@ export interface Limit {
 }
 
 export interface Look {
-  names: { rx: string; tx: string }
+  /** Tanpa `tx`, grafiknya hanya berisi satu seri. */
+  names: { rx: string; tx?: string }
   format: (value: number | null) => string
   /** Untuk nilai seperti dBm, yang tidak dimulai dari nol. */
   floating?: boolean
@@ -60,6 +63,7 @@ export function seriesOption({
   days,
   look,
   limits,
+  outages = [],
   palette,
   mirror = false,
 }: {
@@ -68,6 +72,8 @@ export function seriesOption({
   days: boolean
   look: Look
   limits: Limit[]
+  /** Rentang waktu gangguan, diarsir merah. */
+  outages?: [number, number][]
   palette: Palette
   /** RX ke atas dan TX ke bawah garis nol. Hanya untuk nilai yang tidak pernah negatif. */
   mirror?: boolean
@@ -80,7 +86,7 @@ export function seriesOption({
     return {
       id: key,
       type: 'line',
-      name: look.names[key],
+      name: look.names[key] ?? '',
       color,
       connectNulls: false,
       // Hanya bekerja bila titiknya lebih rapat daripada piksel layar.
@@ -136,9 +142,15 @@ export function seriesOption({
   }
   rx.markArea = {
     silent: true,
-    data: limits
-      .filter((limit) => limit.shade)
-      .map(({ value, color }) => [{ yAxis: value, itemStyle: { color, opacity: 0.08 } }, { yAxis: low }]),
+    data: [
+      ...limits
+        .filter((limit) => limit.shade)
+        .map(({ value, color }): Area => [{ yAxis: value, itemStyle: { color, opacity: 0.08 } }, { yAxis: low }]),
+      ...outages.map(([from, to]): Area => [
+        { xAxis: from, itemStyle: { color: '#d03b3b', opacity: 0.2 } },
+        { xAxis: to },
+      ]),
+    ],
   }
   const axisLabel = { color: palette.muted, fontSize: 12 }
   return {
@@ -146,6 +158,7 @@ export function seriesOption({
     textStyle: { fontFamily: palette.font },
     grid: { top: 36, right: 24, bottom: 84, left: 76 },
     legend: {
+      show: look.names.tx !== undefined,
       top: 0,
       left: 0,
       icon: 'roundRect',
@@ -226,7 +239,7 @@ export function seriesOption({
         labelFormatter: (time: number) => dateTime(time),
       },
     ],
-    series: [rx, line('tx')],
+    series: look.names.tx === undefined ? [rx] : [rx, line('tx')],
   }
 }
 
