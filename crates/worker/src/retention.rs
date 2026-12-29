@@ -31,8 +31,14 @@ pub async fn prune(db: &PgPool, days: u16) -> Result<u64, sqlx::Error> {
              WHERE collected_at < now() - make_interval(days => $1) LIMIT $2)",
         "DELETE FROM interface_optics_metrics WHERE id IN (SELECT id FROM interface_optics_metrics
              WHERE collected_at < now() - make_interval(days => $1) LIMIT $2)",
-        "DELETE FROM network_link_events WHERE id IN (SELECT id FROM network_link_events
-             WHERE at < now() - make_interval(days => $1) LIMIT $2)",
+        "DELETE FROM traffic_totals WHERE collected_at IN (SELECT collected_at FROM traffic_totals
+             WHERE collected_at < now() - make_interval(days => $1) LIMIT $2)",
+        // Yang terakhir di tiap jalur disimpan: itulah keadaannya saat riwayat yang tersisa dimulai.
+        "DELETE FROM network_link_events WHERE id IN (SELECT e.id FROM network_link_events e
+             WHERE EXISTS (SELECT FROM network_link_events later
+                           WHERE later.link_id = e.link_id AND (later.at, later.id) > (e.at, e.id)
+                             AND later.at < now() - make_interval(days => $1))
+             LIMIT $2)",
         "DELETE FROM service_checks WHERE id IN (SELECT id FROM service_checks
              WHERE checked_at < now() - make_interval(days => $1) LIMIT $2)",
         // Ringkasan per jam kecil dan dipakai untuk uptime 30 hari, jadi disimpan minimal setahun lebih.

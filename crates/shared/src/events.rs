@@ -56,10 +56,14 @@ pub enum Event {
     Notifications,
     /// Pengaturan VPN atau status sambungan site berubah.
     Vpn,
+    /// Alert tentang server NMS sendiri (disk atau backup) dibuat, di-acknowledge, atau selesai.
+    System,
     /// Alert perangkat ini dibuat, di-acknowledge, atau selesai.
     Alerts {
         device_id: Uuid,
     },
+    /// Jumlah trafik semua interface baru dicatat, sekali per menit.
+    Traffic,
     /// Layanan ini baru diperiksa, atau pengaturannya berubah.
     Service {
         service_id: Uuid,

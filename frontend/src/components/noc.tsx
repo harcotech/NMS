@@ -6,7 +6,7 @@ import { EmptyState, QueryView } from '@/components/states'
 import { MaintenanceBadge, PathBadge, PopBadge } from '@/components/status'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { api, type Device, fetchAll, type NetworkLink, type Summary } from '@/lib/api'
-import { ago, duration, stamp } from '@/lib/format'
+import { ago, bytes, duration, stamp } from '@/lib/format'
 import { EDGE, worstFirst } from '@/lib/links'
 import { useTicker } from '@/lib/live'
 import { useNow } from '@/lib/now'
@@ -117,6 +117,8 @@ const COMPONENT: Record<string, string> = {
   trap_receiver: 'Penerima trap',
   syslog_collector: 'Penerima syslog',
   vpn_gateway: 'Gateway VPN',
+  disk: 'Disk server',
+  backup: 'Backup database',
 }
 
 const TONE = {
@@ -140,16 +142,28 @@ function gatewayState({ gateways, gateways_down, gateways_unchecked }: Summary['
 }
 
 /** Bagian NMS sendiri. Bila mati, status lain di halaman ini bisa sudah usang. */
+function partState(part: Summary['system'][number]): PartState {
+  const { component, status, last_heartbeat_at: last } = part
+  if (component === 'disk') {
+    const note = `sisa ${bytes(part.free_bytes ?? 0)} dari ${bytes(part.total_bytes ?? 0)}`
+    if (status === 'ok') return { tone: 'good', text: 'cukup', note }
+    return status === 'degraded' ? { tone: 'warn', text: 'mulai penuh', note } : { tone: 'bad', text: 'hampir penuh', note }
+  }
+  if (component === 'backup') {
+    const note = last ? `terakhir berhasil ${ago(last)}` : 'belum pernah berhasil'
+    return status === 'ok' ? { tone: 'good', text: 'berhasil', note } : { tone: 'bad', text: 'gagal atau tidak berjalan', note }
+  }
+  if (status === 'ok') return { tone: 'good', text: 'berjalan' }
+  if (status === 'degraded' && part.logs_full) {
+    return { tone: 'warn', text: 'dibatasi', note: 'ukuran log mencapai batas; hanya error dan status port yang disimpan' }
+  }
+  return { tone: 'bad', text: 'bermasalah', note: last ? `tanda terakhir ${ago(last)}` : 'belum pernah berjalan' }
+}
+
 export function SystemStatus({ data }: { data: Summary }) {
   const rows: (PartState & { label: string })[] = data.system.map((part) => ({
     label: COMPONENT[part.component] ?? part.component,
-    ...(part.status === 'ok'
-      ? { tone: 'good', text: 'berjalan' }
-      : {
-          tone: 'bad',
-          text: 'bermasalah',
-          note: part.last_heartbeat_at ? `tanda terakhir ${ago(part.last_heartbeat_at)}` : 'belum pernah berjalan',
-        }),
+    ...partState(part),
   }))
   rows.push({ label: 'Gateway notifikasi', ...gatewayState(data.notifications) })
   return (

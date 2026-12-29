@@ -121,6 +121,7 @@ services:
       COLLECTOR_ALLOWED_CIDRS: ${COLLECTOR_ALLOWED_CIDRS:-}
       COLLECTOR_MAX_LOGS_PER_DEVICE: ${COLLECTOR_MAX_LOGS_PER_DEVICE:-200}
       SYSLOG_RETENTION_DAYS: ${SYSLOG_RETENTION_DAYS:-14}
+      SYSLOG_MAX_MB: ${SYSLOG_MAX_MB:-4000}
     ports:
       # Isi dengan alamat server di VPN. Bawaannya tidak menerima apa pun dari luar.
       - "${COLLECTOR_LISTEN_IP:-127.0.0.1}:${COLLECTOR_TRAP_PORT:-162}:1162/udp"

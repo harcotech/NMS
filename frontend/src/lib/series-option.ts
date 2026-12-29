@@ -7,7 +7,7 @@ import type {
 } from 'echarts'
 import type { ComposeOption } from 'echarts/core'
 
-import { axisTime, dateTime, stamp } from '@/lib/format'
+import { axisTime, bps, dateTime, stamp } from '@/lib/format'
 import { type ChartPoint, isolated } from '@/lib/series'
 
 export type ChartOption = ComposeOption<
@@ -35,6 +35,8 @@ export interface Look {
   /** Untuk nilai seperti dBm, yang tidak dimulai dari nol. */
   floating?: boolean
 }
+
+export const TRAFFIC_LOOK: Look = { names: { rx: 'Masuk (RX)', tx: 'Keluar (TX)' }, format: bps }
 
 /** Kanvas tidak mengenal variabel CSS, jadi nilainya dibaca dulu dari tema yang aktif. */
 export interface Palette {

@@ -214,16 +214,33 @@ Lalu jalankan `sudo bash /opt/nms/deploy.sh`.
 
 - Tiap perangkat dibatasi `COLLECTOR_MAX_LOGS_PER_DEVICE` log per detik (bawaan 200). Di atas itu sebagian dibuang dan
   satu alert `log_storm` muncul. Log disimpan `SYSLOG_RETENTION_DAYS` hari (bawaan 14) dan ikut dicadangkan.
+- Ukuran semua log dibatasi `SYSLOG_MAX_MB` (bawaan 4000). Bila terlampaui, hari tertua dibuang lebih awal. Bila log hari ini
+  saja sudah melebihinya, hanya error dan event port yang disimpan sampai hari berganti (UTC), dan dashboard menulis
+  **Penerima syslog: dibatasi**.
 - Jumlah yang diterima, ditolak, dan hilang ada di tabel `system_heartbeats`.
 - Docker gagal membuka port bila alamat VPN belum ada saat server menyala. Jalankan `sudo docker compose up -d` setelah VPN aktif.
 
 ### Backup
 
-Tiap hari pukul 02.30 ke `/opt/nms/backups`, disimpan 14 hari. Salin hasilnya ke luar server. Untuk mencadangkan sekarang:
+Tiap hari pukul 02.30 ke `/opt/nms/backups`, disimpan 14 hari atau sampai totalnya 3 GB; tiga terbaru selalu ada. Bila gagal
+atau tidak berjalan lebih dari 26 jam, alert `backup` dikirim ke grup. Salin hasilnya ke luar server. Untuk mencadangkan sekarang:
 
 ```sh
 sudo bash /opt/nms/deploy.sh backup
 ```
+
+### Disk
+
+Disk yang penuh menghentikan semua aplikasi di server, bukan hanya NMS. Karena itu:
+
+- Tiap pembaruan menghapus image NMS versi lama dan memangkas cache build NMS ke 6 GB. Image, cache, dan volume aplikasi lain
+  tidak disentuh.
+- Bila ruang kosong kurang dari 8 GB saat memperbarui, seluruh cache build NMS dihapus dulu. Build itu jadi lebih lama.
+- Worker membaca sisa disk tiap 30 detik. Di bawah 25% atau 15 GB, mana yang lebih kecil, dashboard menulis **mulai penuh**. Di
+  bawah 15% atau 8 GB, alert `disk_space` dikirim ke grup.
+
+Untuk melihat pemakaian Docker: `sudo docker system df`. Jangan memakai `docker system prune`, karena itu juga menghapus milik
+aplikasi lain.
 
 ### Restore
 

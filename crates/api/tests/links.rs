@@ -292,3 +292,63 @@ async fn maintenance_and_roles(db: PgPool) -> TestResult {
     }
     Ok(())
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn link_history_covers_the_last_day(db: PgPool) -> TestResult {
+    let app = app(db)?;
+    let admin = app.token("admin", Role::Admin).await?;
+    let viewer = app.token("viewer", Role::Viewer).await?;
+    let mut links = Vec::new();
+    for (n, name) in ["putus", "stabil", "diganti", "berisik", "nonaktif"]
+        .iter()
+        .enumerate()
+    {
+        let (_, a) = switch(&app, &admin, &format!("a{n}"), &format!("10.0.{n}.1"), None).await?;
+        let (_, b) = switch(&app, &admin, &format!("b{n}"), &format!("10.0.{n}.2"), None).await?;
+        let body = json!({"name": name, "a_interface_id": a[0], "b_interface_id": b[0]});
+        links.push(id(&app, &admin, "/links", body).await?);
+    }
+    sqlx::raw_sql(
+        "INSERT INTO network_link_events (link_id, at, status, a_state, b_state, source, flip)
+         SELECT l.id, now() - make_interval(hours => h), s, 'up', 'up', 'polling', false
+         FROM network_links l JOIN (VALUES ('putus', 40, 'down'), ('putus', 30, 'up'),
+             ('putus', 5, 'down'), ('putus', 4, 'up'), ('diganti', 2, 'up'), ('nonaktif', 1, 'up'))
+             v (name, h, s) USING (name);
+         INSERT INTO network_link_events (link_id, at, status, a_state, b_state, source, flip)
+         SELECT l.id, now() - make_interval(secs => n), CASE n % 2 WHEN 0 THEN 'down' ELSE 'up' END,
+                'up', 'up', 'trap', true
+         FROM network_links l, generate_series(1, 600) n WHERE l.name = 'berisik';
+         UPDATE network_links SET status = 'up', last_state_change_at = now() - interval '40 days'
+         WHERE name IN ('putus', 'stabil', 'berisik');
+         UPDATE network_links SET enabled = false WHERE name = 'nonaktif'",
+    )
+    .execute(&app.db)
+    .await?;
+    let reply = app
+        .call("GET", "/dashboard/link-history", &viewer, None)
+        .await?;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let from = reply.json["from"].as_str().ok_or("tanpa from")?;
+    let found: Vec<(&str, Vec<&str>)> = reply.json["links"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|link| {
+            let changes = link["changes"].as_array()?;
+            let shown = changes.iter().filter_map(|c| c["status"].as_str());
+            Some((link["name"].as_str()?, shown.collect()))
+        })
+        .collect();
+    let names: Vec<&str> = found.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, ["berisik", "diganti", "putus", "stabil"]);
+    assert_eq!(found[0].1.len(), 500);
+    // Port baru belum pernah terbaca, jadi riwayat port lama berhenti di sana.
+    assert_eq!(found[1].1, ["up", "unknown"]);
+    // Keadaan saat rentang dimulai ikut, tetapi tidak yang lebih lama.
+    assert_eq!(found[2].1, ["up", "down", "up"]);
+    let first = &reply.json["links"][2]["changes"][0]["at"];
+    assert!(first.as_str().is_some_and(|at| at < from));
+    // Tanpa catatan sama sekali, status sekarang yang dipakai.
+    assert_eq!(found[3].1, ["up"]);
+    Ok(())
+}

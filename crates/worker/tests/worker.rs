@@ -8,7 +8,7 @@ use async_snmp::Value;
 use common::{AnyResult, Mib, agent, device, poller};
 use nms_worker::poll::{DeviceState, Poller, Target};
 use nms_worker::rules::Rules;
-use nms_worker::{retention, scheduler, store};
+use nms_worker::{retention, scheduler, store, totals};
 use sqlx::PgPool;
 use sqlx::postgres::PgListener;
 use time::OffsetDateTime;
@@ -550,6 +550,7 @@ async fn retention_covers_every_growing_table(db: PgPool) -> AnyResult<()> {
          SELECT i.id, at FROM ages, (SELECT id FROM interfaces LIMIT 1) i;
          INSERT INTO device_metrics (device_id, collected_at, is_reachable)
          SELECT d.id, at, true FROM ages, (SELECT id FROM devices LIMIT 1) d;
+         INSERT INTO traffic_totals SELECT at, 1, 1 FROM ages;
          INSERT INTO interface_optics_metrics (interface_id, collected_at)
          SELECT i.id, at FROM ages, (SELECT id FROM interfaces LIMIT 1) i;
          INSERT INTO network_link_events (link_id, at, status, a_state, b_state, source, flip)
@@ -566,8 +567,44 @@ async fn retention_covers_every_growing_table(db: PgPool) -> AnyResult<()> {
     )
     .execute(&db)
     .await?;
-    // Ringkasan per jam layanan disimpan lebih lama: hanya yang lewat 400 hari dihapus.
-    assert_eq!(retention::prune(&db, 30).await?, 6 * 2 + 1);
+    // Ringkasan per jam layanan disimpan lebih lama: hanya yang lewat 400 hari dihapus. Keadaan terakhir jalur
+    // sebelum batas juga disimpan.
+    assert_eq!(retention::prune(&db, 30).await?, 6 * 2 + 1 + 1);
     assert_eq!(retention::prune(&db, 30).await?, 0);
+    let kept: Vec<i32> = sqlx::query_scalar(
+        "SELECT extract(day FROM now() - at)::int FROM network_link_events ORDER BY at DESC",
+    )
+    .fetch_all(&db)
+    .await?;
+    assert_eq!(kept, [1, 29, 31]);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn total_traffic_counts_only_fresh_samples(db: PgPool) -> AnyResult<()> {
+    // Belum ada sampel: tidak diketahui, jadi tidak dicatat sebagai nol.
+    assert!(!totals::record(&db).await?);
+    sqlx::raw_sql(
+        "INSERT INTO devices (name, hostname_or_ip, snmp_version, status)
+         VALUES ('a', 'a', 'v2c', 'up'), ('mati', 'b', 'v2c', 'down');
+         INSERT INTO interfaces (device_id, if_index, is_monitored)
+         SELECT id, n, n < 4 FROM devices, generate_series(1, 4) n;
+         INSERT INTO interface_metrics (interface_id, collected_at, rx_bps, tx_bps)
+         SELECT id, now() - make_interval(secs => s), 1000 * if_index, 10
+         FROM interfaces, (VALUES (20), (80)) v (s) WHERE if_index <> 3;
+         INSERT INTO interface_metrics (interface_id, collected_at, rx_bps, tx_bps)
+         SELECT id, now() - interval '10 minutes', 9000, 10 FROM interfaces WHERE if_index = 3",
+    )
+    .execute(&db)
+    .await?;
+    let mut listener = PgListener::connect_with(&db).await?;
+    listener.listen(nms_shared::events::CHANNEL).await?;
+    assert!(totals::record(&db).await?);
+    let total: (i64, i64) = sqlx::query_as("SELECT rx_bps, tx_bps FROM traffic_totals")
+        .fetch_one(&db)
+        .await?;
+    assert_eq!(total, (3000, 20));
+    let event = tokio::time::timeout(Duration::from_secs(5), listener.recv()).await??;
+    assert_eq!(event.payload(), r#"{"type":"traffic"}"#);
     Ok(())
 }

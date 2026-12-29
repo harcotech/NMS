@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use nms_shared::crypto::SecretCipher;
-use nms_shared::db::{MIGRATOR, maintain_device_logs};
+use nms_shared::db::{MIGRATOR, limit_device_logs, maintain_device_logs};
 use secrecy::ExposeSecret;
 use sqlx::PgPool;
 use sqlx::error::ErrorKind;
@@ -191,6 +191,19 @@ async fn outbox_holds_each_event_once(db: PgPool) -> TestResult {
     Ok(())
 }
 
+/// Partisi untuk hari yang sudah lewat; yang asli hanya dibuat untuk hari ini dan sesudahnya.
+async fn past_day(db: &PgPool, age: i32) -> TestResult {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DO $$ DECLARE d date := (now() AT TIME ZONE 'UTC')::date - {age}; BEGIN
+             EXECUTE format('CREATE TABLE %I PARTITION OF device_logs FOR VALUES FROM (%L) TO (%L)',
+                 'device_logs_' || to_char(d, 'YYYYMMDD'), d || ' 00:00+00', (d + 1) || ' 00:00+00');
+         END $$"
+    )))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 const LOG: &str = "INSERT INTO device_logs (source_ip, severity, message) VALUES ('192.168.10.2', 3, 'port down')";
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -208,14 +221,7 @@ async fn logs_are_partitioned_and_expire(db: PgPool) -> TestResult {
     .await?;
     // Tepat di batas retensi disimpan, sehari sebelumnya dibuang.
     for (age, expected) in [(14, 0), (15, 1)] {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DO $$ DECLARE d date := (now() AT TIME ZONE 'UTC')::date - {age}; BEGIN
-                 EXECUTE format('CREATE TABLE %I PARTITION OF device_logs FOR VALUES FROM (%L) TO (%L)',
-                     'device_logs_' || to_char(d, 'YYYYMMDD'), d || ' 00:00+00', (d + 1) || ' 00:00+00');
-             END $$"
-        )))
-        .execute(&db)
-        .await?;
+        past_day(&db, age).await?;
         assert_eq!(maintain_device_logs(&db, 14).await?, expected, "{age} hari");
     }
     assert!(maintain_device_logs(&db, 0).await.is_err());
@@ -223,6 +229,45 @@ async fn logs_are_partitioned_and_expire(db: PgPool) -> TestResult {
         .fetch_one(&db)
         .await?;
     assert_eq!(left, 2);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_oldest_logs_go_first_when_they_take_too_much_space(db: PgPool) -> TestResult {
+    maintain_device_logs(&db, 14).await?;
+    for age in 1..=3 {
+        past_day(&db, age).await?;
+    }
+    // Sekitar 1 MB per hari, hari ini termasuk.
+    run(
+        &db,
+        "INSERT INTO device_logs (source_ip, message, received_at)
+         SELECT '192.168.10.2', repeat(md5(n::text || d), 30), now() - make_interval(days => d)
+         FROM generate_series(0, 3) d, generate_series(1, 1000) n",
+    )
+    .await?;
+    let (dropped, all) = limit_device_logs(&db, i64::MAX).await?;
+    assert_eq!(dropped, 0);
+    assert_eq!(limit_device_logs(&db, all).await?, (0, all));
+    let (dropped, used) = limit_device_logs(&db, all - 1).await?;
+    assert_eq!(dropped, 1);
+    assert!(used < all);
+    let oldest: i32 = sqlx::query_scalar(
+        "SELECT max((now() AT TIME ZONE 'UTC')::date - (received_at AT TIME ZONE 'UTC')::date) FROM device_logs",
+    )
+    .fetch_one(&db)
+    .await?;
+    assert_eq!(oldest, 2);
+    // Hari ini tidak pernah dibuang, dan log berikutnya tetap punya tempat.
+    let (dropped, used) = limit_device_logs(&db, 1).await?;
+    assert_eq!(dropped, 2);
+    assert!(used > 1);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM device_logs")
+        .fetch_one(&db)
+        .await?;
+    assert_eq!(left, 1000);
+    run(&db, LOG).await?;
+    assert!(limit_device_logs(&db, 0).await.is_err());
     Ok(())
 }
 

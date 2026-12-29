@@ -1,7 +1,7 @@
 //! Pintu masuk semua kiriman. Tidak pernah menunggu: bila antrean penuh, kiriman dibuang dan dihitung.
 
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Instant;
 
@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::directory::Directory;
-use crate::limit::Limiter;
+use crate::limit::{ERROR, Limiter};
 use crate::{link, syslog};
 
 /// Sama dengan batas kolom `device_logs.message`; di sini dihitung dalam byte, jadi selalu lebih ketat.
@@ -54,6 +54,8 @@ pub struct Stats {
     /// Pengirim di luar jaringan yang diizinkan.
     pub refused: AtomicU64,
     pub rate_limited: AtomicU64,
+    /// Tidak disimpan karena ukuran log di database mencapai batas.
+    pub over_size: AtomicU64,
     pub stored: AtomicU64,
     /// Hilang karena antrean penuh atau database menolak.
     pub lost: AtomicU64,
@@ -64,6 +66,8 @@ pub struct Intake {
     zone: AppTimezone,
     directory: RwLock<Arc<Directory>>,
     limiter: Mutex<Limiter>,
+    /// Ukuran log mencapai batas: hanya error dan event port yang masih disimpan.
+    full: AtomicBool,
     logs: mpsc::Sender<LogRow>,
     links: mpsc::Sender<LinkReport>,
     pub stats: Arc<Stats>,
@@ -83,6 +87,7 @@ impl Intake {
             zone,
             directory: RwLock::default(),
             limiter: Mutex::new(Limiter::new(limit)),
+            full: AtomicBool::new(false),
             logs,
             links,
             stats,
@@ -91,6 +96,15 @@ impl Intake {
 
     pub fn set_allowed(&self, allowed: Vec<IpNet>) {
         *self.allowed.write().unwrap_or_else(PoisonError::into_inner) = allowed;
+    }
+
+    /// Mengembalikan keadaan sebelumnya.
+    pub fn set_full(&self, full: bool) -> bool {
+        self.full.swap(full, Relaxed)
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.full.load(Relaxed)
     }
 
     pub fn set_directory(&self, directory: Directory) {
@@ -241,6 +255,11 @@ impl Intake {
     }
 
     fn log(&self, mut row: LogRow) {
+        let important = row.event.is_some() || row.severity.is_some_and(|s| s <= ERROR);
+        if !important && self.is_full() {
+            self.stats.over_size.fetch_add(1, Relaxed);
+            return;
+        }
         // Satu baris yang ditolak database menggagalkan seluruh kelompoknya.
         let end = row.message.floor_char_boundary(MAX_MESSAGE);
         row.message.truncate(end);

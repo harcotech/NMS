@@ -2,6 +2,7 @@
 
 use axum::Json;
 use axum::extract::State;
+use nms_shared::fresh_samples;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use time::{Duration, OffsetDateTime};
@@ -88,8 +89,17 @@ struct OpticalCounts {
 struct Component {
     component: String,
     status: String,
+    /// Untuk `backup`: backup terakhir yang berhasil.
     #[serde(with = "time::serde::rfc3339::option")]
     last_heartbeat_at: Option<OffsetDateTime>,
+    /// Hanya di `disk`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    free_bytes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_bytes: Option<i64>,
+    /// Hanya di `syslog_collector`: ukuran log mencapai batas, jadi hanya yang penting yang disimpan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    logs_full: Option<bool>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -126,26 +136,6 @@ struct TopInterface {
     rx_bps: i64,
     tx_bps: i64,
     utilization_percent: f64,
-}
-
-/// Sampel terbaru tiap interface, hanya bila masih segar (dua interval polling).
-macro_rules! fresh_samples {
-    ($select:literal, $tail:literal) => {
-        concat!(
-            "SELECT ",
-            $select,
-            " FROM devices d
-              JOIN interfaces i ON i.device_id = d.id AND i.is_monitored
-              CROSS JOIN LATERAL (
-                  SELECT rx_bps, tx_bps FROM interface_metrics
-                  WHERE interface_id = i.id
-                    AND collected_at > now() - make_interval(secs => 2 * d.poll_interval_sec + 60)
-                  ORDER BY collected_at DESC LIMIT 1
-              ) m
-              WHERE d.enabled AND d.status = 'up' ",
-            $tail
-        )
-    };
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -290,14 +280,21 @@ pub async fn summary(_: CurrentUser, State(state): State<AppState>) -> ApiResult
     )
     .fetch_one(&state.db)
     .await?;
-    // Worker selalu harus ada. Collector opsional, jadi baru muncul setelah pernah berjalan.
+    // Worker selalu harus ada. Collector opsional, jadi baru muncul setelah pernah berjalan. Backup berjalan sekali
+    // sehari, dan sisa disk yang sudah lama dibaca tidak ditampilkan.
     let system = sqlx::query_as(
-        "SELECT c.component, h.last_heartbeat_at,
-                CASE WHEN h.last_heartbeat_at > now() - interval '1 minute' THEN h.status
-                     ELSE 'down' END AS status
+        "SELECT c.component, nullif(h.last_heartbeat_at, 'epoch') AS last_heartbeat_at,
+                CASE WHEN h.last_heartbeat_at > now() - CASE c.component
+                              WHEN 'backup' THEN interval '26 hours' ELSE interval '1 minute' END
+                     THEN h.status ELSE 'down' END AS status,
+                (h.details_json->>'free_bytes')::bigint AS free_bytes,
+                (h.details_json->>'total_bytes')::bigint AS total_bytes,
+                (h.details_json->>'full')::boolean AS logs_full
          FROM (SELECT 'worker' AS component
                UNION SELECT component FROM system_heartbeats
-               WHERE last_heartbeat_at > now() - interval '7 days') c
+               WHERE component = 'backup'
+                  OR last_heartbeat_at > now() - CASE component
+                         WHEN 'disk' THEN interval '1 minute' ELSE interval '7 days' END) c
          LEFT JOIN system_heartbeats h ON h.component = c.component
          ORDER BY c.component",
     )
@@ -637,6 +634,43 @@ where
         from: range.from,
         to: range.to,
         bucket: range.bucket,
+        points,
+    }))
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct TrafficPoint {
+    #[serde(with = "time::serde::rfc3339")]
+    at: OffsetDateTime,
+    rx_bps: i64,
+    tx_bps: i64,
+    rx_bps_max: i64,
+    tx_bps_max: i64,
+}
+
+/// Jumlah semua interface yang dipantau, dari catatan worker tiap menit.
+pub async fn traffic(
+    _: CurrentUser,
+    State(state): State<AppState>,
+    ApiQuery(query): ApiQuery<RangeQuery>,
+) -> ApiResult<Json<Series<TrafficPoint>>> {
+    let Range { from, to, bucket } = Range::try_from(query)?;
+    let points = sqlx::query_as(
+        "SELECT date_bin(make_interval(secs => $3), collected_at, 'epoch') AS at,
+                avg(rx_bps)::bigint AS rx_bps, avg(tx_bps)::bigint AS tx_bps,
+                max(rx_bps) AS rx_bps_max, max(tx_bps) AS tx_bps_max
+         FROM traffic_totals WHERE collected_at >= $1 AND collected_at < $2
+         GROUP BY 1 ORDER BY 1",
+    )
+    .bind(from)
+    .bind(to)
+    .bind(bucket.length().as_seconds_f64())
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(Series {
+        from,
+        to,
+        bucket,
         points,
     }))
 }

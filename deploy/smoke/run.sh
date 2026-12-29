@@ -151,6 +151,14 @@ service down
 service up
 echo "LOLOS layanan mati lalu hidup: ping dan WhatsApp"
 
+# Worker mencatat jumlah trafik sekali per menit.
+for try in $(seq 130); do
+  if grep -q '^DASHBOARD diterima' "$work/out"; then break; fi
+  [ "$try" -lt 130 ] || { echo "GAGAL trafik total atau riwayat jalur tidak sampai ke browser"; cat "$work/out"; exit 1; }
+  sleep 1
+done
+echo "LOLOS trafik total dan riwayat jalur sampai ke browser"
+
 if [ "${1:-}" = beban ]; then . deploy/smoke/load.sh; fi
 
 # Cadangkan lalu pulihkan ke database lain, dan bandingkan isinya.

@@ -28,6 +28,8 @@ export type LiveEvent =
   | { type: 'logs' }
   | { type: 'notifications' }
   | { type: 'vpn' }
+  | { type: 'traffic' }
+  | { type: 'system' }
   | { type: 'service' | 'service_alerts'; service_id: string }
   | { type: 'resync' }
   // Jawaban atas `subscribe`.
@@ -89,9 +91,12 @@ export function affected(event: LiveEvent): QueryKey[] {
   switch (event.type) {
     case 'metrics':
       return [['summary'], ['device', event.device_id]]
+    case 'traffic':
+      return [['traffic']]
     case 'device_status':
       return [['summary'], ['devices'], ['device', event.device_id]]
     case 'alerts':
+    case 'system':
       return [['summary'], ['alerts']]
     case 'service':
       return [['summary'], ['services']]
@@ -121,7 +126,7 @@ const FLUSH_MS = 2000
 /** Gangguan ditampilkan secepatnya, tetapi tetap paling sering sekali per detik. */
 const URGENT_MS = 100
 const URGENT_GAP_MS = 1000
-const URGENT = new Set<LiveEvent['type']>(['link_status', 'device_status', 'alerts', 'service_alerts'])
+const URGENT = new Set<LiveEvent['type']>(['link_status', 'device_status', 'alerts', 'service_alerts', 'system'])
 const MAX_BACKOFF_MS = 30_000
 
 export function useLiveUpdates(client: QueryClient) {

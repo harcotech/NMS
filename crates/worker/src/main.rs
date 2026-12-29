@@ -8,7 +8,7 @@ use nms_shared::{channels, db, shutdown, telemetry};
 use nms_worker::checks::Checker;
 use nms_worker::notify::{self, Dispatcher};
 use nms_worker::poll::Poller;
-use nms_worker::{gateway, probes, retention, scheduler, services, verify};
+use nms_worker::{gateway, host, probes, retention, scheduler, services, totals, verify};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -53,6 +53,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         poller.zone.clone(),
         checker,
     ));
+    let counter = tokio::spawn(totals::run(poller.db.clone()));
+    let guard = tokio::spawn(host::run(poller.db.clone(), poller.zone.clone()));
     let cleaner = tokio::spawn(retention::run(poller.db.clone(), config.retention_days));
     tracing::info!(max_concurrency = config.max_concurrency, "worker berjalan");
     scheduler::run(poller, config.max_concurrency, config.heartbeat, async {
@@ -62,6 +64,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })
     .await;
     cleaner.abort();
+    counter.abort();
+    guard.abort();
     watchman.abort();
     prober.abort();
     verifier.abort();

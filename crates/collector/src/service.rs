@@ -38,6 +38,8 @@ const TICK: Duration = Duration::from_secs(5);
 /// Nama host diterjemahkan ulang selama ini walaupun daftar perangkat tidak berubah.
 const REFRESH: Duration = Duration::from_secs(300);
 const MAINTAIN: Duration = Duration::from_secs(6 * 3600);
+/// Seberapa sering ukuran log diperiksa. Dalam selang ini satu perangkat menambah paling banyak belasan MB.
+const MEASURE: Duration = Duration::from_secs(60);
 const DRAIN: Duration = Duration::from_secs(8);
 const TCP_IDLE: Duration = Duration::from_secs(3600);
 const TCP_TOTAL: usize = 256;
@@ -53,6 +55,7 @@ pub struct Service {
     tcp: TcpListener,
     writers: JoinSet<()>,
     retention_days: u16,
+    max_log_bytes: i64,
     heartbeat: Option<PathBuf>,
     allowed: Vec<ipnet::IpNet>,
     allow_vpn: bool,
@@ -109,6 +112,7 @@ impl Service {
             tcp,
             writers,
             retention_days: config.retention_days,
+            max_log_bytes: i64::from(config.max_log_mb) * 1_000_000,
             heartbeat: config.heartbeat,
             allowed: config.allowed,
             allow_vpn: config.allow_vpn,
@@ -135,6 +139,7 @@ impl Service {
             tcp,
             mut writers,
             retention_days,
+            max_log_bytes,
             heartbeat,
             allowed,
             allow_vpn,
@@ -150,6 +155,8 @@ impl Service {
             stats,
             heartbeat,
             retention_days,
+            max_log_bytes,
+            measured: None,
             known: None,
             refreshed: Instant::now(),
             maintained: Instant::now(),
@@ -157,6 +164,7 @@ impl Service {
         };
         // Tanpa daftar perangkat, kiriman pertama tidak bisa dikenali.
         keeper.reload().await?;
+        keeper.measure().await?;
 
         let mut receivers = JoinSet::new();
         receivers.spawn(async move { keeper.run().await });
@@ -299,6 +307,8 @@ struct Keeper {
     stats: Arc<Stats>,
     heartbeat: Option<PathBuf>,
     retention_days: u16,
+    max_log_bytes: i64,
+    measured: Option<Instant>,
     known: Option<Vec<Row>>,
     refreshed: Instant,
     maintained: Instant,
@@ -325,6 +335,11 @@ impl Keeper {
                     }
                     Err(error) => tracing::error!(%error, "partisi log gagal dirawat"),
                 }
+            }
+            if self.measured.is_none_or(|at| at.elapsed() >= MEASURE)
+                && let Err(error) = self.measure().await
+            {
+                tracing::error!(%error, "ukuran log gagal dibatasi");
             }
             if let Err(error) = self.beat().await {
                 tracing::error!(%error, "tanda hidup gagal disimpan");
@@ -361,25 +376,46 @@ impl Keeper {
         Ok(())
     }
 
+    /// Jaga ukuran log di bawah batas, supaya tidak memenuhi disk yang dipakai bersama aplikasi lain.
+    async fn measure(&mut self) -> Result<(), AnyError> {
+        let (dropped, used) = db::limit_device_logs(&self.db, self.max_log_bytes).await?;
+        self.measured = Some(Instant::now());
+        if dropped > 0 {
+            tracing::warn!(
+                days = dropped,
+                used,
+                "log tertua dibuang sebelum masa retensinya: ukurannya mencapai SYSLOG_MAX_MB"
+            );
+        }
+        let full = used > self.max_log_bytes;
+        if self.intake.set_full(full) != full {
+            tracing::warn!(full, used, "pembatasan log karena ukuran berubah");
+        }
+        Ok(())
+    }
+
     async fn beat(&mut self) -> Result<(), AnyError> {
         let read = |counter: &std::sync::atomic::AtomicU64| counter.load(Relaxed);
         let s = &self.stats;
         let lost = read(&s.lost);
         let status = if lost > self.lost { "degraded" } else { "ok" };
+        let full = self.intake.is_full();
         let trap = json!({"received": read(&s.traps), "rejected": self.registry.rejected()});
         let syslog = json!({
             "received": read(&s.syslogs), "refused": read(&s.refused),
-            "rate_limited": read(&s.rate_limited), "stored": read(&s.stored), "lost": lost,
+            "rate_limited": read(&s.rate_limited), "over_size": read(&s.over_size), "full": full,
+            "stored": read(&s.stored), "lost": lost,
         });
         sqlx::query(
             "INSERT INTO system_heartbeats (component, status, details_json)
-             VALUES ('trap_receiver', $1, $2::jsonb), ('syslog_collector', $1, $3::jsonb)
+             VALUES ('trap_receiver', $1, $2::jsonb), ('syslog_collector', $4, $3::jsonb)
              ON CONFLICT (component) DO UPDATE SET status = excluded.status,
                  last_heartbeat_at = now(), details_json = excluded.details_json",
         )
         .bind(status)
         .bind(trap.to_string())
         .bind(syslog.to_string())
+        .bind(if full { "degraded" } else { status })
         .execute(&self.db)
         .await?;
         if lost > self.lost {

@@ -17,7 +17,11 @@ REPO=${NMS_REPO:-https://github.com/harcotech/NMS.git}
 DIR=/opt/nms
 ACME=/var/www/nms-acme
 KEEP_BACKUPS_DAYS=14
+# Di atas ini backup tertua dihapus lebih awal, tetapi tiga terbaru selalu disimpan.
+KEEP_BACKUPS_MB=3000
 BUILDER=nms-build
+# Cukup untuk satu build lengkap, supaya pembaruan berikutnya tetap cepat.
+KEEP_CACHE_MB=6000
 # request/ bisa ditulis container api, jadi isinya tidak pernah dibaca. status/ hanya bisa ditulis root.
 UPDATE=$DIR/deploy/update
 LOCK=/run/nms-deploy.lock
@@ -72,10 +76,38 @@ install_packages() {
     die "plugin Docker Compose tidak ada. Pasang docker-compose-v2 (paket Ubuntu) atau docker-compose-plugin (paket Docker)."
 }
 
+# Disk server dipakai bersama aplikasi lain, jadi yang dihapus hanya milik NMS: image lama dikenali dari label
+# proyeknya, cache dari builder-nya sendiri.
+clean_images() {
+  docker image prune -f --filter label=com.docker.compose.project=nms-prod >/dev/null ||
+    echo "Peringatan: image NMS yang lama gagal dihapus."
+}
+
+trim_build_cache() {
+  local flag=--max-used-space
+  # Nama pilihan ini di Buildx lama.
+  [[ $(docker buildx prune --help) == *$flag* ]] || flag=--keep-storage
+  docker buildx prune --builder $BUILDER -f $flag ${KEEP_CACHE_MB}MB >/dev/null ||
+    echo "Peringatan: cache build gagal dipangkas."
+}
+
+drop_build_cache() {
+  docker buildx rm $BUILDER >/dev/null 2>&1 || true
+  docker volume rm -f buildx_buildkit_${BUILDER}0_state >/dev/null 2>&1 || true
+}
+
+free_disk() { df -Pm /var/lib | awk 'NR == 2 { print $4 }'; }
+
 check_resources() {
   local memory disk
   memory=$(awk '/MemTotal|SwapTotal/ { sum += $2 } END { print int(sum / 1024) }' /proc/meminfo)
-  disk=$(df -Pm /var/lib | awk 'NR == 2 { print $4 }')
+  disk=$(free_disk)
+  if [ "$disk" -lt 8000 ] && command -v docker >/dev/null; then
+    say "Ruang kosong tinggal $disk MB; menghapus sisa pembaruan NMS sebelumnya"
+    clean_images
+    drop_build_cache
+    disk=$(free_disk)
+  fi
   [ "$memory" -ge 1800 ] || die "RAM dan swap hanya $memory MB; build butuh sekitar 2 GB. Tambahkan swap dulu."
   [ "$disk" -ge 8000 ] || die "ruang kosong hanya $disk MB; butuh sekitar 8 GB."
 }
@@ -194,18 +226,29 @@ build_images() {
   docker buildx create --name $BUILDER --driver docker-container --driver-opt \
     "memory=${limit}m,memory-swap=$((limit + swap / 2))m,cpu-shares=128" >/dev/null
   BUILDX_BUILDER=$BUILDER docker compose build --pull --build-arg CARGO_BUILD_JOBS=$jobs || status=$?
+  trim_build_cache
   # Cache build tetap disimpan supaya pembaruan berikutnya lebih cepat.
   docker buildx rm --keep-state $BUILDER >/dev/null
   [ $status = 0 ] || die "build gagal. Versi yang sedang berjalan tidak berubah."
 }
 
 start_stack() {
-  if [ -n "$(docker compose ps -q --status running postgres 2>/dev/null)" ]; then backup; fi
+  local database old_image=
+  database=$(docker compose ps -q --status running postgres 2>/dev/null || true)
+  if [ -n "$database" ]; then
+    old_image=$(docker inspect -f '{{.Image}}' "$database")
+    backup
+  fi
   say "Membangun dan menjalankan NMS (pertama kali bisa 10-30 menit)"
   build_images
   # Perbaikan keamanan PostgreSQL; versi utamanya tetap.
   docker compose pull --ignore-buildable --quiet
   docker compose up -d --wait --remove-orphans
+  clean_images
+  # Image PostgreSQL tidak berlabel NMS. Yang masih bernama atau dipakai container lain tidak dihapus.
+  if [ -n "$old_image" ] && [ "$(docker image inspect -f '{{len .RepoTags}}' "$old_image" 2>/dev/null)" = 0 ]; then
+    docker image rm "$old_image" >/dev/null 2>&1 || true
+  fi
 }
 
 reload_nginx() {
@@ -318,17 +361,37 @@ create_admin() {
     die "akun admin belum dibuat. Jalankan skrip ini lagi untuk mengulang."
 }
 
+# Dibaca worker, yang memperingatkan bila backup gagal atau tidak berjalan. Waktunya selalu backup terakhir yang
+# berhasil; 'epoch' berarti belum pernah.
+record_backup() { # ok | down
+  local sql="INSERT INTO system_heartbeats (component, status, last_heartbeat_at) VALUES ('backup', 'down', 'epoch')
+    ON CONFLICT (component) DO UPDATE SET status = 'down'"
+  if [ "$1" = ok ]; then
+    sql="INSERT INTO system_heartbeats (component, status) VALUES ('backup', 'ok')
+      ON CONFLICT (component) DO UPDATE SET status = 'ok', last_heartbeat_at = now()"
+  fi
+  docker compose exec -T postgres psql -qX -v ON_ERROR_STOP=1 -U nms -d nms -c "$sql" ||
+    echo "Peringatan: hasil backup tidak bisa dicatat di database." >&2
+}
+
 backup() {
   say "Mencadangkan database"
-  local file
+  local file kept=0 total=0 path
   install -d -m 700 backups
   file=backups/nms-$(date +%Y%m%d-%H%M%S).dump
   if ! (umask 077 && docker compose exec -T postgres pg_dump -U nms -Fc nms >"$file.part"); then
     rm -f "$file.part"
+    record_backup down
     die "backup gagal."
   fi
   mv "$file.part" "$file"
+  record_backup ok
   find backups -name 'nms-*.dump' -mtime +$KEEP_BACKUPS_DAYS -delete
+  while IFS= read -r path; do
+    kept=$((kept + 1))
+    total=$((total + $(stat -c %s "$path")))
+    if [ $kept -gt 3 ] && [ $total -gt $((KEEP_BACKUPS_MB * 1000000)) ]; then rm -f "$path"; fi
+  done < <(find backups -name 'nms-*.dump' | sort -r)
   echo "$DIR/$file"
 }
 

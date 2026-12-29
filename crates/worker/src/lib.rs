@@ -1,6 +1,7 @@
 pub mod checks;
 pub mod correlate;
 pub mod gateway;
+pub mod host;
 pub mod notify;
 pub mod outbox;
 pub mod poll;
@@ -11,4 +12,5 @@ pub mod rules;
 pub mod scheduler;
 pub mod services;
 pub mod store;
+pub mod totals;
 pub mod verify;

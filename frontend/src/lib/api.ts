@@ -238,6 +238,27 @@ export interface LinkEvent {
   source: string
 }
 
+export interface StatusChange {
+  at: string
+  status: NetworkLink['status']
+}
+
+/** Perubahan status semua jalur aktif, urut waktu. */
+export interface LinkHistory {
+  from: string
+  to: string
+  links: { id: string; name: string; changes: StatusChange[] }[]
+}
+
+/** Jumlah semua interface yang dipantau. */
+export interface TrafficPoint {
+  at: string
+  rx_bps: number
+  tx_bps: number
+  rx_bps_max: number
+  tx_bps_max: number
+}
+
 export interface CursorPage<T> {
   items: T[]
   next_cursor: string | null
@@ -400,7 +421,17 @@ export interface Summary {
   }
   links: { total: number; up: number; down: number; degraded: number; unknown: number; disabled: number }
   optical_warnings: { critical: number; warning: number }
-  system: { component: string; status: string; last_heartbeat_at: string | null }[]
+  system: {
+    component: string
+    status: string
+    /** Untuk `backup`: backup terakhir yang berhasil. */
+    last_heartbeat_at: string | null
+    /** Hanya di `disk`. */
+    free_bytes?: number
+    total_bytes?: number
+    /** Hanya di `syslog_collector`: ukuran log mencapai batas. */
+    logs_full?: boolean
+  }[]
   devices: StatusCounts
   services: StatusCounts
   active_alerts: Record<Severity, number>

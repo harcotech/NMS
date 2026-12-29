@@ -82,6 +82,17 @@ async function findLog() {
   logFound = true
   console.log('LOG diterima')
 }
+/** Grafik dan pita waktu dashboard, diambil saat worker mengabari jumlah trafik baru. */
+let dashboardFound = false
+async function findDashboard() {
+  const traffic = (await call('GET', '/dashboard/traffic')).body
+  const history = (await call('GET', '/dashboard/link-history')).body
+  const changes = history.links[0]?.changes.map((change) => change.status) ?? []
+  if (dashboardFound || traffic.points.length === 0) return
+  if (!changes.includes('down') || changes.at(-1) !== 'up') return
+  dashboardFound = true
+  console.log('DASHBOARD diterima')
+}
 /** Seperti browser: menyambung lagi bila diputus, misalnya karena database mati. */
 async function connect() {
   const { ticket } = (await call('POST', '/auth/ws-ticket')).body
@@ -90,6 +101,7 @@ async function connect() {
     const event = JSON.parse(message.data)
     events.push(event)
     if (event.type === 'logs' && !logFound) void findLog()
+    if (event.type === 'traffic' && !dashboardFound) void findDashboard()
     // Ditunggu oleh run.sh.
     if (event.type === 'link_status') console.log(`JALUR ${event.status} ${Date.now()}`)
     if (event.type === 'link_event' && event.interface_id) {
@@ -142,7 +154,11 @@ await step('polling simulator lewat SNMPv3 dan event langsung', async () => {
   const { points } = (await call('GET', `/interfaces/${traffic.id}/metrics?bucket=1m`)).body
   assert.ok(points.some((p) => p.rx_bps > 0))
   const { system } = (await call('GET', '/dashboard/summary')).body
-  assert.ok(system.length === 3 && system.every((c) => c.status === 'ok'), JSON.stringify(system))
+  // Statusnya bergantung pada komputer yang menjalankan uji ini; yang diperiksa adalah angkanya terbaca dari dalam container.
+  const disk = system.find((c) => c.component === 'disk')
+  assert.ok(disk?.free_bytes > 0 && disk.free_bytes < disk.total_bytes, JSON.stringify(system))
+  const parts = system.filter((c) => c !== disk)
+  assert.ok(parts.length === 3 && parts.every((c) => c.status === 'ok'), JSON.stringify(system))
 })
 
 await step('jalur antar dua switch terpantau', async () => {

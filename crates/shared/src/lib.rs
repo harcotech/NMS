@@ -10,6 +10,7 @@ pub mod shutdown;
 pub mod snmp;
 pub mod telemetry;
 pub mod timezone;
+pub mod traffic;
 pub mod vpn;
 
 pub use error::AppError;

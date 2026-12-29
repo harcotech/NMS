@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::PgRow;
 use sqlx::{FromRow, PgConnection, Row};
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 use validator::Validate;
 
@@ -16,7 +16,7 @@ use crate::cursor::{self, Cursor};
 use crate::error::{ApiError, ApiResult, Fields};
 use crate::extract::{ApiJson, ApiPath, ApiQuery, default_limit};
 
-#[derive(Clone, Copy, Serialize, Deserialize, sqlx::Type)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum LinkStatus {
@@ -359,6 +359,94 @@ pub async fn delete(
     }
     tracing::info!(actor = %actor.id, link = %id, "jalur dihapus");
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Rentang riwayat di dashboard.
+const HISTORY: Duration = Duration::DAY;
+/// Jalur yang terus putus-sambung tidak boleh membuat jawaban membengkak. Yang terbaru didahulukan.
+const MAX_CHANGES: i64 = 500;
+
+#[derive(Serialize)]
+pub struct History {
+    #[serde(with = "time::serde::rfc3339")]
+    from: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    to: OffsetDateTime,
+    links: Vec<LinkHistory>,
+}
+
+#[derive(Serialize)]
+struct LinkHistory {
+    id: Uuid,
+    name: String,
+    /// Urut waktu. Tiap status berlaku sampai perubahan berikutnya. Yang pertama bisa sebelum `from`; bila
+    /// sesudahnya, keadaan sebelum itu tidak diketahui.
+    changes: Vec<StatusChange>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct StatusChange {
+    #[serde(with = "time::serde::rfc3339")]
+    at: OffsetDateTime,
+    status: LinkStatus,
+}
+
+#[derive(FromRow)]
+struct HistoryRow {
+    id: Uuid,
+    name: String,
+    status: LinkStatus,
+    since: OffsetDateTime,
+    at: Option<OffsetDateTime>,
+    was: Option<LinkStatus>,
+}
+
+/// Perubahan status semua jalur aktif dalam 24 jam terakhir, untuk pita waktu di dashboard.
+pub async fn history(_: CurrentUser, State(state): State<AppState>) -> ApiResult<Json<History>> {
+    let to = OffsetDateTime::now_utc();
+    let from = to - HISTORY;
+    let rows: Vec<HistoryRow> = sqlx::query_as(
+        "SELECT l.id, l.name, l.status, coalesce(l.last_state_change_at, l.updated_at) AS since,
+                e.at, e.status AS was
+         FROM network_links l
+         LEFT JOIN LATERAL (
+             SELECT id, at, status FROM network_link_events
+             WHERE link_id = l.id AND at >= coalesce(
+                 (SELECT max(at) FROM network_link_events WHERE link_id = l.id AND at <= $1), $1)
+             ORDER BY at DESC, id DESC LIMIT $2
+         ) e ON true
+         WHERE l.enabled ORDER BY lower(l.name), l.id, e.at, e.id",
+    )
+    .bind(from)
+    .bind(MAX_CHANGES)
+    .fetch_all(&state.db)
+    .await?;
+    let mut links: Vec<LinkHistory> = Vec::new();
+    for rows in rows.chunk_by(|a, b| a.id == b.id) {
+        let mut changes: Vec<StatusChange> = rows
+            .iter()
+            .filter_map(|row| {
+                Some(StatusChange {
+                    at: row.at?,
+                    status: row.was?,
+                })
+            })
+            .collect();
+        let Some(link) = rows.first() else { continue };
+        // Jalur baru belum punya catatan, dan mengganti port mengembalikan status tanpa mencatatnya.
+        if changes.last().is_none_or(|last| last.status != link.status) {
+            changes.push(StatusChange {
+                at: link.since,
+                status: link.status,
+            });
+        }
+        links.push(LinkHistory {
+            id: link.id,
+            name: link.name.clone(),
+            changes,
+        });
+    }
+    Ok(Json(History { from, to, links }))
 }
 
 #[derive(Deserialize, Validate)]

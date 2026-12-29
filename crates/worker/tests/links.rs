@@ -365,6 +365,24 @@ async fn maintenance_holds_messages_until_it_ends(db: PgPool) -> AnyResult<()> {
     Ok(())
 }
 
+/// Tanpa catatan ini, jalur yang dimatikan saat putus tampak putus terus sampai diaktifkan lagi.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_disabled_link_is_recorded_as_unknown(db: PgPool) -> AnyResult<()> {
+    let pair = Pair::new(&db, [161, 162]).await?;
+    pair.apply(DOWN, DOWN).await?;
+    pair.sql("UPDATE network_links SET enabled = false").await?;
+    pair.tend().await?;
+    pair.tend().await?;
+    pair.sql("UPDATE network_links SET enabled = true").await?;
+    pair.apply(UP, UP).await?;
+    let history: Vec<String> =
+        sqlx::query_scalar("SELECT status FROM network_link_events ORDER BY at, id")
+            .fetch_all(&db)
+            .await?;
+    assert_eq!(history, ["down", "unknown", "up"]);
+    Ok(())
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn removed_links_leave_no_open_alert(db: PgPool) -> AnyResult<()> {
     let pair = Pair::new(&db, [161, 162]).await?;

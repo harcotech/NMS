@@ -246,7 +246,8 @@ macro_rules! ports {
              JOIN interfaces i ON i.id = o.interface_id
              JOIN devices d ON d.id = i.device_id
              LEFT JOIN pops p ON p.id = d.pop_id
-             WHERE ($1::text IS NULL OR o.status = $1)
+             WHERE i.is_monitored AND d.enabled
+               AND ($1::text IS NULL OR o.status = $1)
                AND ($2::uuid IS NULL OR d.pop_id = $2)
                AND ($3::text IS NULL OR strpos(lower(d.name), lower($3)) > 0
                                      OR strpos(lower(i.if_name), lower($3)) > 0
@@ -256,7 +257,8 @@ macro_rules! ports {
     };
 }
 
-/// Semua port ber-SFP, yang bermasalah lebih dulu.
+/// Semua port ber-SFP yang dipantau, yang bermasalah lebih dulu. Yang tidak dipantau tidak dibaca lagi, jadi
+/// nilai terakhirnya tidak ditampilkan seolah masih berlaku.
 pub async fn list(
     _: CurrentUser,
     State(state): State<AppState>,

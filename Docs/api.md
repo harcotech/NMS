@@ -46,17 +46,19 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `GET /interfaces/{id}/metrics` | semua | trafik, error, discard |
 | `GET /interfaces/{id}/optics` | semua | keadaan SFP terakhir di `snapshot`, dan tren redaman |
 | `PATCH /interfaces/{id}/optics` | operator | `{rx_warn_low_dbm?, rx_crit_low_dbm?}` dalam dBm, `null` mematikan; 409 bila port belum pernah melaporkan SFP |
-| `GET /optics` | semua | semua port ber-SFP, yang bermasalah lebih dulu; `status`, `pop_id`, `search`, `limit`, `offset` |
+| `GET /optics` | semua | semua port ber-SFP yang dipantau di perangkat aktif, yang bermasalah lebih dulu; `status`, `pop_id`, `search`, `limit`, `offset` |
 | `GET /logs` | semua | log semua perangkat, lihat Log |
 | `GET /dashboard/summary` | semua | lihat Ringkasan dashboard |
 | `GET /dashboard/devices` | semua | perangkat aktif: nama, POP, dan status, tanpa alamat atau SNMP |
+| `GET /dashboard/traffic` | semua | jumlah trafik semua interface yang dipantau, lihat Metrik |
+| `GET /dashboard/link-history` | semua | perubahan status semua jalur aktif dalam 24 jam terakhir |
 | `GET /reports/availability` | semua | `from`, `to`; ketersediaan dan jumlah gangguan tiap perangkat |
 | `GET /services` | semua kecuali teknisi | layanan yang dipantau, yang down lebih dulu; `search`, `limit`, `offset`. Lihat Layanan |
 | `POST /services` | admin | `{name, kind, target, port?, keyword?, expected_status?, ignore_tls?, interval_sec?, timeout_sec?, retries?, enabled?}` |
 | `GET /services/{id}` | semua kecuali teknisi | |
 | `PATCH, DELETE /services/{id}` | admin | `kind` tidak bisa diubah. `enabled: false` menjeda dan menutup alert-nya; menghapus ikut menghapus riwayatnya |
 | `GET /services/{id}/checks` | semua kecuali teknisi | `from`, `to`, `bucket`; `latency_ms`, `latency_ms_max`, `uptime_percent`, dan `failures` per bucket |
-| `GET /alerts` | semua | `status`, `severity`, `device_id`, `service_id`, `limit`, `offset`. Tiap alert milik satu perangkat (`device_id`) atau satu layanan (`service_id`); yang lain `null` |
+| `GET /alerts` | semua | `status`, `severity`, `device_id`, `service_id`, `limit`, `offset`. Tiap alert milik satu perangkat (`device_id`) atau satu layanan (`service_id`); yang lain `null`. Keduanya `null` untuk alert server NMS sendiri: `disk_space` dan `backup` |
 | `POST /alerts/{id}/acknowledge` | operator | |
 | `POST /alerts/{id}/resolve` | operator | |
 | `GET /notifications/channels` | operator | keadaan gateway di `healthy` dan `health_detail` |
@@ -89,6 +91,16 @@ Daftar menjawab `{items, total}`, kecuali yang memakai `cursor`: `{items, next_c
 - `system`: bagian NMS sendiri. `worker` selalu ada; `trap_receiver` dan `syslog_collector` muncul setelah collector pernah
   berjalan. `down` bila tidak memberi tanda selama satu menit. Worker yang mati tidak mengirim event, jadi klien perlu
   memuat ulang ringkasan secara berkala.
+  - `syslog_collector` membawa `logs_full`: `true` berarti ukuran log mencapai `SYSLOG_MAX_MB`, jadi hanya error dan event port
+    yang disimpan.
+  - `disk` membawa `free_bytes` dan `total_bytes`. `degraded`: sisa di bawah 25% atau 15 GB, mana yang lebih kecil; `down`: di
+    bawah 15% atau 8 GB.
+  - `backup` muncul setelah backup harian pernah berjalan. `last_heartbeat_at` adalah backup terakhir yang berhasil, `null` bila
+    belum pernah. `down` bila yang terakhir gagal atau sudah lewat 26 jam.
+
+`GET /dashboard/link-history` menjawab `{from, to, links: [{id, name, changes: [{at, status}]}]}`, urut waktu. Tiap status
+berlaku sampai perubahan berikutnya. Yang pertama bisa terjadi sebelum `from`; bila sesudahnya, keadaan sebelum itu tidak
+diketahui. Paling banyak 500 perubahan terbaru per jalur.
 
 ## Log
 
@@ -154,6 +166,10 @@ Parameter `from`, `to`, dan `bucket` (`1m`, `5m`, `1h`, `1d`). Rentang paling la
 titik. Bucket tanpa sampel tidak dikirim, jadi klien yang memutus garis grafiknya. `rx_bps` dan `tx_bps` bernilai
 `null` bila laju tidak bisa dihitung, misalnya setelah perangkat reboot.
 
+`GET /dashboard/traffic` memakai parameter yang sama. Worker mencatat jumlahnya sekali per menit dari sampel terbaru tiap
+interface, dan tidak mencatat apa pun bila tidak ada sampel yang masih segar. `rx_bps_max` dan `tx_bps_max` adalah jumlah
+tertinggi dalam bucket itu.
+
 ## Error
 
 ```json
@@ -188,10 +204,12 @@ Pesan hanya penunjuk apa yang berubah. Klien mengambil datanya lewat REST, jadi 
 | Pesan | Topik | Artinya |
 | --- | --- | --- |
 | `{"type":"metrics","device_id"}` | dashboard | ada sampel baru |
+| `{"type":"traffic"}` | dashboard | jumlah trafik semua interface baru dicatat, sekali per menit |
 | `{"type":"device_status","device_id","status"}` | dashboard | status perangkat berubah |
 | `{"type":"alerts","device_id"}` | alerts | alert perangkat ini berubah |
 | `{"type":"service","service_id"}` | dashboard | layanan ini selesai diperiksa, atau pengaturannya berubah |
 | `{"type":"service_alerts","service_id"}` | alerts | alert layanan ini berubah |
+| `{"type":"system"}` | alerts | alert server NMS sendiri (disk atau backup) berubah |
 | `{"type":"link_event","device_id","interface_id","state","source","at"}` | links | perangkat melaporkan port `up` atau `down` lewat `trap` atau `syslog`; belum diverifikasi. `interface_id` `null` bila portnya belum dikenal |
 | `{"type":"link_status","link_id","status"}` | links | status jalur berubah, sudah diverifikasi ke kedua sisinya |
 | `{"type":"notifications"}` | dashboard | antrean notifikasi atau keadaan gateway berubah |

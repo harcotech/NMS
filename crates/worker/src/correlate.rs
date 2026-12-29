@@ -514,9 +514,18 @@ async fn resolve(tx: &mut PgConnection, link: Uuid, rule: &str) -> Result<Option
 /// tenang, dan maintenance yang berakhir. Mengembalikan jalur yang statusnya belum sesuai pembacaan port.
 pub async fn tend(db: &PgPool, zone: &AppTimezone) -> Result<Vec<Uuid>, AppError> {
     let mut tx = db.begin().await?;
+    // Dicatat juga di riwayat: selama dimatikan jalurnya tidak dipantau, bukan tetap di status terakhirnya.
     sqlx::query(
-        "UPDATE network_links SET status = 'unknown', down_since = NULL, suppressed_until = NULL
-         WHERE NOT enabled AND (status <> 'unknown' OR down_since IS NOT NULL)",
+        "WITH off AS (
+             UPDATE network_links SET status = 'unknown', last_state_change_at = now(),
+                 down_since = NULL, suppressed_until = NULL
+             WHERE NOT enabled AND (status <> 'unknown' OR down_since IS NOT NULL) RETURNING id)
+         INSERT INTO network_link_events (link_id, at, status, a_state, b_state, source, flip)
+         SELECT off.id, now(), 'unknown', last.a_state, last.b_state, 'polling', false
+         FROM off CROSS JOIN LATERAL (
+             SELECT status, a_state, b_state FROM network_link_events
+             WHERE link_id = off.id ORDER BY at DESC, id DESC LIMIT 1) last
+         WHERE last.status <> 'unknown'",
     )
     .execute(&mut *tx)
     .await?;

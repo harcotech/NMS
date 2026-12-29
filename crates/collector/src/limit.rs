@@ -9,7 +9,7 @@ const WINDOW: Duration = Duration::from_secs(1);
 /// Badai dianggap selesai setelah selama ini tidak melewati batas.
 const CALM: Duration = Duration::from_secs(10);
 const DEBUG: i16 = 7;
-const ERROR: i16 = 3;
+pub const ERROR: i16 = 3;
 
 #[derive(Default)]
 struct Bucket {

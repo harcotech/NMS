@@ -32,6 +32,16 @@ pub async fn maintain_device_logs(pool: &PgPool, retention_days: u16) -> Result<
         .map_err(Into::into)
 }
 
+/// Buang log tertua sampai ukurannya tidak melebihi batas. Mengembalikan jumlah hari yang dibuang dan ukuran
+/// sekarang, yang masih bisa di atas batas bila log hari ini saja sudah melebihinya.
+pub async fn limit_device_logs(pool: &PgPool, max_bytes: i64) -> Result<(i32, i64), AppError> {
+    sqlx::query_as("SELECT dropped, used FROM limit_device_logs($1)")
+        .bind(max_bytes)
+        .fetch_one(pool)
+        .await
+        .map_err(Into::into)
+}
+
 /// Cek DB bisa menjawab query dalam batas waktu.
 pub async fn ping(pool: &PgPool, limit: Duration) -> Result<(), AppError> {
     tokio::time::timeout(limit, sqlx::query("SELECT 1").execute(pool))

@@ -17,8 +17,11 @@ import { Link } from 'react-router'
 
 import { LinkBoard, PopStatus, SystemStatus, Ticker } from '@/components/noc'
 import { DeviceDialog } from '@/components/device-dialog'
+import { LinkTimeline } from '@/components/link-timeline'
+import { OpticsGauges } from '@/components/optics-gauges'
 import { EmptyState, QueryView } from '@/components/states'
 import { BAD, SeverityBadge } from '@/components/status'
+import { TotalTraffic } from '@/components/total-traffic'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -60,6 +63,9 @@ export function DashboardPage() {
             ) : (
               <>
                 <LinkBoard />
+                <LinkTimeline />
+                <TotalTraffic />
+                <OpticsGauges />
                 <div className="grid items-start gap-5 lg:grid-cols-3">
                   <PopStatus pops={data.pops} />
                   <SystemStatus data={data} />

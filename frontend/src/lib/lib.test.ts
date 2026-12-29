@@ -236,6 +236,8 @@ it('event hanya memuat ulang data terkait', () => {
   expect(affected({ type: 'link_status', link_id: 'x', status: 'down' })).toEqual([['summary'], ['links']])
   expect(affected({ type: 'notifications' })).toEqual([['summary'], ['notifications']])
   expect(affected({ type: 'logs' })).toEqual([['logs']])
+  expect(affected({ type: 'traffic' })).toEqual([['traffic']])
+  expect(affected({ type: 'system' })).toEqual([['summary'], ['alerts']])
   expect(affected(JSON.parse('{"type":"jenis_baru"}'))).toEqual([])
 })
 

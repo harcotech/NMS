@@ -82,6 +82,8 @@ pub struct CollectorConfig {
     /// Batas log per perangkat per detik.
     pub max_logs_per_device: u32,
     pub retention_days: u16,
+    /// Batas ukuran semua log di database, dalam MB. Hari tertua dibuang lebih awal bila terlampaui.
+    pub max_log_mb: u32,
     /// Disentuh setiap kali heartbeat tersimpan, untuk healthcheck container.
     pub heartbeat: Option<PathBuf>,
 }
@@ -121,6 +123,7 @@ impl CollectorConfig {
             allow_vpn,
             max_logs_per_device: at_least_one(get, "COLLECTOR_MAX_LOGS_PER_DEVICE", 200)?,
             retention_days: at_least_one(get, "SYSLOG_RETENTION_DAYS", 14)?,
+            max_log_mb: at_least_one(get, "SYSLOG_MAX_MB", 4000)?,
             heartbeat: get("COLLECTOR_HEARTBEAT_FILE")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),

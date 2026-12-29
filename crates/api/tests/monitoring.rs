@@ -1,7 +1,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::{TestResult, app};
+use common::{Reply, TestResult, app};
 use nms_api::users::Role;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -432,6 +432,24 @@ async fn optical_limits_and_port_list(db: PgPool) -> TestResult {
         assert_eq!(list(query).await?.json["total"], total, "{query}");
     }
 
+    // Yang tidak dipantau tidak dibaca lagi, jadi nilainya berhenti di pembacaan terakhir.
+    for (off, on, total) in [
+        (
+            "UPDATE interfaces SET is_monitored = false WHERE if_index = 1",
+            "UPDATE interfaces SET is_monitored = true",
+            1,
+        ),
+        (
+            "UPDATE devices SET enabled = false",
+            "UPDATE devices SET enabled = true",
+            0,
+        ),
+    ] {
+        sqlx::raw_sql(off).execute(&app.db).await?;
+        assert_eq!(list("").await?.json["total"], total, "{off}");
+        sqlx::raw_sql(on).execute(&app.db).await?;
+    }
+
     // `null` mematikan pemeriksaan; yang tidak dikirim tetap.
     let reply = set(&operator, json!({"rx_warn_low_dbm": null})).await?;
     assert!(reply.json["rx_warn_low_dbm"].is_null());
@@ -495,5 +513,102 @@ async fn summary_covers_pops_links_and_nms_itself(db: PgPool) -> TestResult {
         (&system[0]["status"], &system[1]["status"]),
         (&json!("down"), &json!("ok"))
     );
+    assert!(system[1].get("free_bytes").is_none());
+
+    // Backup dinilai per hari, bukan per menit. Sisa disk yang sudah lama dibaca tidak ditampilkan.
+    sqlx::raw_sql(
+        r#"DELETE FROM system_heartbeats;
+           INSERT INTO system_heartbeats (component, status, last_heartbeat_at, details_json)
+           VALUES ('backup', 'ok', now() - interval '25 hours', '{}'),
+                  ('disk', 'degraded', now(), '{"free_bytes": 9, "total_bytes": 40}'),
+                  ('syslog_collector', 'degraded', now(), '{"full": true}')"#,
+    )
+    .execute(&app.db)
+    .await?;
+    let system = |reply: &Reply, part: &str| {
+        let mut items = reply.json["system"].as_array().into_iter().flatten();
+        items.find(|c| c["component"] == part).cloned()
+    };
+    let reply = app.call("GET", "/dashboard/summary", &viewer, None).await?;
+    let status = |part| system(&reply, part).map(|c| c["status"].clone());
+    assert_eq!(status("backup"), Some(json!("ok")));
+    assert_eq!(status("disk"), Some(json!("degraded")));
+    let disk = system(&reply, "disk").unwrap_or_default();
+    assert_eq!(
+        (&disk["free_bytes"], &disk["total_bytes"]),
+        (&json!(9), &json!(40))
+    );
+    let syslog = system(&reply, "syslog_collector").unwrap_or_default();
+    assert_eq!(syslog["logs_full"], true);
+    sqlx::raw_sql(
+        "UPDATE system_heartbeats SET last_heartbeat_at = now() - interval '2 minutes'
+         WHERE component = 'disk';
+         UPDATE system_heartbeats SET status = 'down', last_heartbeat_at = 'epoch'
+         WHERE component = 'backup'",
+    )
+    .execute(&app.db)
+    .await?;
+    let reply = app.call("GET", "/dashboard/summary", &viewer, None).await?;
+    assert_eq!(system(&reply, "disk"), None);
+    let backup = json!({"component": "backup", "status": "down", "last_heartbeat_at": null});
+    assert_eq!(system(&reply, "backup"), Some(backup));
+    Ok(())
+}
+
+/// Alert tentang server NMS sendiri tidak punya perangkat maupun layanan.
+#[sqlx::test(migrations = "../../migrations")]
+async fn alerts_about_the_server_itself(db: PgPool) -> TestResult {
+    let app = app(db)?;
+    let operator = app.token("operator", Role::Operator).await?;
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO alerts (rule_type, severity, message, dedup_key)
+         VALUES ('disk_space', 'critical', 'penuh', 'system:disk_space') RETURNING id",
+    )
+    .fetch_one(&app.db)
+    .await?;
+    let list = app.call("GET", "/alerts", &operator, None).await?;
+    assert_eq!(list.json["items"][0]["message"], "penuh");
+    assert!(list.json["items"][0]["device_id"].is_null());
+    let path = format!("/alerts/{id}/resolve");
+    let reply = app.call("POST", &path, &operator, None).await?;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    // Alert lain tetap wajib menyebut sumbernya.
+    let orphan = sqlx::query(
+        "INSERT INTO alerts (rule_type, severity, message, dedup_key)
+         VALUES ('device_down', 'critical', 'x', 'x')",
+    );
+    assert!(orphan.execute(&app.db).await.is_err());
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn total_traffic_is_averaged_per_bucket(db: PgPool) -> TestResult {
+    let app = app(db)?;
+    let viewer = app.token("viewer", Role::Viewer).await?;
+    // Dua catatan per 5 menit, dan satu di luar rentang.
+    sqlx::raw_sql(
+        "INSERT INTO traffic_totals (collected_at, rx_bps, tx_bps)
+         SELECT date_bin('5 minutes', now(), 'epoch') - make_interval(mins => m), rx, 10
+         FROM (VALUES (4, 100), (3, 300), (9, 500), (90, 900)) v (m, rx)",
+    )
+    .execute(&app.db)
+    .await?;
+    let path = "/dashboard/traffic?bucket=5m";
+    let reply = app.call("GET", path, &viewer, None).await?;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let found: Vec<_> = points(&reply.json)
+        .iter()
+        .map(|p| (p["rx_bps"].as_i64(), p["rx_bps_max"].as_i64()))
+        .collect();
+    assert_eq!(
+        found,
+        [(Some(500), Some(500)), (Some(200), Some(300))],
+        "{}",
+        reply.text
+    );
+    let reply = app
+        .call("GET", "/dashboard/traffic?bucket=2m", &viewer, None)
+        .await?;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     Ok(())
 }

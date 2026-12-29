@@ -121,6 +121,7 @@ async fn start_with(db: &PgPool, vpn: bool) -> TestResult<Running> {
         allow_vpn: vpn,
         max_logs_per_device: LIMIT,
         retention_days: 14,
+        max_log_mb: 1,
         heartbeat: None,
     };
     let service = Service::start(db.clone(), config).await?;
@@ -480,6 +481,43 @@ fn raw_trap(community: &str, text: &[u8]) -> Vec<u8> {
         0x30,
         &[version, ber(0x04, community.as_bytes()), pdu].concat(),
     )
+}
+
+/// Log yang mencapai batas ukuran tidak boleh memenuhi disk, tetapi yang penting tetap tersimpan.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_full_log_store_keeps_only_what_matters(db: PgPool) -> TestResult {
+    device(&db, 1, &v2c("x")).await?;
+    sqlx::raw_sql(
+        "SELECT maintain_device_logs(14);
+         INSERT INTO device_logs (source_ip, message, received_at)
+         SELECT '127.0.0.1', repeat(md5(n::text), 30), now() FROM generate_series(1, 2000) n",
+    )
+    .execute(&db)
+    .await?;
+    let running = start(&db).await?;
+    let socket = UdpSocket::bind("127.0.0.1:0").await?;
+    for line in ["<30>biasa", "<27>galat", "<30>ether2 link down"] {
+        socket
+            .send_to(line.as_bytes(), running.at.syslog_udp)
+            .await?;
+    }
+    wait(&db, "SELECT count(*) FROM device_logs", 2002).await?;
+    wait(
+        &db,
+        "SELECT count(*) FROM system_heartbeats
+         WHERE component = 'syslog_collector' AND status = 'degraded'
+           AND details_json @> '{\"full\": true, \"over_size\": 1}'",
+        1,
+    )
+    .await?;
+    running.stop().await?;
+    let stored: Vec<String> = sqlx::query_scalar(
+        "SELECT message FROM device_logs WHERE length(message) < 100 ORDER BY message",
+    )
+    .fetch_all(&db)
+    .await?;
+    assert_eq!(stored, ["ether2 link down", "galat"]);
+    Ok(())
 }
 
 #[sqlx::test(migrations = "../../migrations")]

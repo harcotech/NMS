@@ -67,6 +67,8 @@ async fn technicians_only_reach_the_dashboard(db: PgPool) -> TestResult {
         ("GET", "/logs".to_owned()),
         ("GET", "/pops".to_owned()),
         ("GET", "/services".to_owned()),
+        ("GET", "/dashboard/traffic".to_owned()),
+        ("GET", "/dashboard/link-history".to_owned()),
         ("GET", format!("/services/{id}")),
         ("POST", "/links".to_owned()),
         ("GET", format!("/links/{id}")),

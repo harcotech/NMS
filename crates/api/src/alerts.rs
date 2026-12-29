@@ -34,7 +34,7 @@ enum AlertStatus {
 #[derive(Serialize, sqlx::FromRow)]
 pub struct Alert {
     id: Uuid,
-    /// Alert berasal dari perangkat atau dari layanan, jadi salah satunya selalu kosong.
+    /// Alert berasal dari perangkat atau dari layanan. Keduanya kosong bila tentang server NMS sendiri.
     device_id: Option<Uuid>,
     device_name: Option<String>,
     service_id: Option<Uuid>,
@@ -215,6 +215,9 @@ async fn change(
     }
     if let Some(service_id) = alert.service_id {
         publish(&mut *tx, &Event::ServiceAlerts { service_id }).await?;
+    }
+    if alert.device_id.is_none() && alert.service_id.is_none() {
+        publish(&mut *tx, &Event::System).await?;
     }
     tx.commit().await?;
     tracing::info!(actor = %actor.id, alert = %id, status = ?alert.status, "alert diubah");
