@@ -5,7 +5,10 @@ import { AxiosHeaders } from 'axios'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
 import { api, type UpdateStatus } from '@/lib/api'
+import { RELEASES } from '@/lib/releases'
 import { UpdatePage } from '@/pages/update'
+
+import deployed from '../../../deploy/version?raw'
 
 const base: UpdateStatus = {
   available: true,
@@ -84,4 +87,16 @@ it('memberi petunjuk bila server belum mendukung', async () => {
   open()
   expect(await screen.findByText('Pembaruan dari web belum aktif')).toBeTruthy()
   expect(screen.queryByRole('button')).toBeNull()
+})
+
+it('menampilkan fitur tiap versi, dengan versi terbaru terbuka', async () => {
+  open()
+  await screen.findByText('Versi baru tersedia')
+  const items = screen.getAllByRole<HTMLDetailsElement>('group')
+  expect(items.map((item) => item.open)).toEqual(RELEASES.map((_, index) => index === 0))
+  expect(items.map((item) => item.querySelectorAll('li').length)).toEqual(RELEASES.map((r) => r.features.length))
+})
+
+it('mencatat versi di deploy/version sebagai yang teratas', () => {
+  expect(RELEASES[0]?.version.startsWith(`v${deployed.trim()}.`)).toBe(true)
 })

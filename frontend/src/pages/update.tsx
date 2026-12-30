@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { api, type UpdateStatus } from '@/lib/api'
 import { ago, stamp } from '@/lib/format'
+import { RELEASES } from '@/lib/releases'
 import { isBusy, UPDATE_KEY, useUpdate } from '@/lib/update'
 
 /** Server mengambil permintaan dalam hitungan detik; lebih dari ini berarti layanannya tidak jalan. */
@@ -78,6 +79,7 @@ export function UpdatePage() {
           }
         </QueryView>
       )}
+      <History />
       {asking && (
         <Confirm
           title={
@@ -226,6 +228,34 @@ function Versions({
           ))}
         </ul>
       )}
+    </Card>
+  )
+}
+
+function History() {
+  return (
+    <Card className="gap-2 p-6">
+      <h2 className="font-medium">Riwayat versi</h2>
+      <p className="text-sm text-muted-foreground">
+        Semua yang ada di daftar ini sudah terpasang. Tanggalnya adalah tanggal rilis.
+      </p>
+      <div className="divide-y border-t text-sm">
+        {RELEASES.map(({ version, date, title, features }, index) => (
+          <details key={`${version} ${date}`} open={index === 0} className="py-3">
+            <summary className="cursor-pointer wrap-anywhere">
+              <span className="font-medium">
+                {version} · {title}
+              </span>{' '}
+              <span className="whitespace-nowrap text-muted-foreground">{date}</span>
+            </summary>
+            <ul className="mt-2 list-disc space-y-1 pl-8">
+              {features.map((feature) => (
+                <li key={feature}>{feature}</li>
+              ))}
+            </ul>
+          </details>
+        ))}
+      </div>
     </Card>
   )
 }

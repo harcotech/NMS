@@ -35,7 +35,8 @@ Domainnya `nms.harco.web.id`; untuk domain lain: `sudo NMS_DOMAIN=nms.contoh.id 
 
 **Nomor versi** `vX.Y.Z` dihitung otomatis: `X.Y` dari `deploy/version`, dan `Z` naik satu di setiap commit. Untuk fitur besar,
 naikkan isi `deploy/version`, misalnya `1.0` menjadi `1.1`; `Z` kembali ke 0. Commit sebelum berkas itu ada tampil sebagai kode
-commit. Kode lengkapnya muncul saat nomor versi disorot.
+commit. Kode lengkapnya muncul saat nomor versi disorot. Fitur tiap versi tampil di **Riwayat versi** di halaman yang sama;
+isinya ditulis di `frontend/src/lib/releases.ts`, di commit yang sama dengan fiturnya.
 
 **Dari terminal**, dan sekali saja untuk mengaktifkan tombol di web pada pemasangan lama:
 

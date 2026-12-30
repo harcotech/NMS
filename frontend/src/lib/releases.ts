@@ -1,0 +1,93 @@
+export interface Release {
+  /** `vX.Y.Z` seperti hitungan `deploy.sh`, atau keterangan untuk masa sebelum NMS bernomor. */
+  version: string
+  /** Tanggal push ke GitHub, bukan tanggal pasang di server. */
+  date: string
+  title: string
+  features: string[]
+}
+
+/**
+ * Terbaru di atas. Tambahkan isinya di commit yang sama dengan fiturnya; test menolak bila `X.Y` di `deploy/version`
+ * belum ada di sini. Daftar ini ikut dibangun bersama halamannya, jadi isinya selalu yang sudah terpasang.
+ */
+export const RELEASES: Release[] = [
+  {
+    version: 'v1.4.1',
+    date: '30 Des 2026',
+    title: 'Riwayat versi',
+    features: ['Menu Pembaruan menampilkan fitur yang ditambahkan di tiap versi.'],
+  },
+  {
+    version: 'v1.4.0',
+    date: '30 Des 2026',
+    title: 'Cek upstream dari MikroTik',
+    features: [
+      'Hasil ping, DNS, dan port dari Netwatch MikroTik (RouterOS 7.25 ke atas) tampil di menu Layanan.',
+      'Grafik latensi dan packet loss per tujuan.',
+      'Pesan [DOWN] dan [UP] menyebut nama router dan jumlah tujuan yang down.',
+    ],
+  },
+  {
+    version: 'v1.3.0',
+    date: '30 Des 2026',
+    title: 'Sirine',
+    features: [
+      'Sirine berbunyi lewat relay Shelly di jaringan lokal saat ada gangguan.',
+      'Pemicu, lama bunyi, dan jam tenang bisa diatur di menu Notifikasi.',
+    ],
+  },
+  {
+    version: 'v1.2.0',
+    date: '30 Des 2026',
+    title: 'Dashboard ala Grafana dan penjaga disk',
+    features: [
+      'Dashboard menampilkan grafik trafik total, pita waktu 24 jam tiap jalur, dan meter redaman SFP.',
+      'Sisa pembaruan lama dibersihkan otomatis, dan ukuran log serta backup dibatasi.',
+      'Peringatan saat disk server hampir penuh.',
+    ],
+  },
+  {
+    version: 'v1.1.0',
+    date: '29 Des 2026',
+    title: 'Pemantauan layanan',
+    features: [
+      'Website, port, dan ping diperiksa otomatis, lengkap dengan riwayat, uptime, dan waktu respons.',
+      'Pesan [DOWN] dan [UP] untuk tiap layanan.',
+      'Peringatan saat sertifikat HTTPS tersisa 14 dan 7 hari.',
+    ],
+  },
+  {
+    version: 'v1.0.0',
+    date: '26 Des 2026',
+    title: 'Nomor versi',
+    features: ['Menu Pembaruan menampilkan nomor versi, bukan lagi kode commit.'],
+  },
+  {
+    version: 'Sebelum v1.0.0',
+    date: '26 Des 2026',
+    title: 'Alert langsung, teknisi, dan pembaruan dari web',
+    features: [
+      'Pembaruan NMS dari web, tanpa membuka server.',
+      'Dashboard khusus teknisi yang hanya bisa dilihat.',
+      'Alert langsung terkirim saat interface yang dipantau down, dengan judul [DOWN] dan [UP].',
+      'Sesi VPN MikroTik yang tersambung ulang tidak lagi tampil dobel.',
+      'Grafik trafik dan redaman dengan pilihan waktu, ringkasan Min/Maks, dan tombol PNG.',
+      'Laporan dan CSV memakai zona waktu server.',
+      'Status gateway notifikasi yang sebenarnya di dashboard.',
+    ],
+  },
+  {
+    version: 'Sebelum v1.0.0',
+    date: '25 Des 2026',
+    title: 'Versi pertama',
+    features: [
+      'Pemantauan perangkat lewat SNMP, alert, laporan, dan notifikasi WhatsApp.',
+      'Pemasangan lewat satu skrip dengan HTTPS.',
+      'Tampilan dengan mode gelap, kartu perangkat, dan grafik yang bisa di-zoom.',
+      'Jalur antar-POP, redaman SFP, log terpusat, dan notifikasi cadangan lewat Telegram.',
+      'Pengelolaan VPN / Site (WireGuard).',
+      'Interface dinamis MikroTik tidak lagi dobel, dan polling 1 menit tetap terjadwal.',
+    ],
+  },
+]
