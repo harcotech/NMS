@@ -27,6 +27,8 @@ pub struct Status {
     current_version: Option<String>,
     latest: Option<String>,
     latest_version: Option<String>,
+    /// Versi yang masih dirakit GitHub, jadi belum bisa dipasang.
+    building: Option<String>,
     /// Versi yang belum terpasang, terbaru dulu.
     commits: Vec<Commit>,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -139,6 +141,7 @@ async fn load(dir: Option<&Path>) -> ApiResult<Status> {
         current_version: None,
         latest: None,
         latest_version: None,
+        building: None,
         commits: Vec::new(),
         checked_at: None,
         check_error: None,
@@ -154,6 +157,7 @@ async fn load(dir: Option<&Path>) -> ApiResult<Status> {
     status.available = status.current.is_some();
     if let Some(check) = read(files.join("check")).await? {
         status.latest = value(&check, "latest").map(str::to_owned);
+        status.building = value(&check, "building").map(str::to_owned);
         status.checked_at = moment(&check, "checked_at");
         status.check_error = value(&check, "error").map(str::to_owned);
     }

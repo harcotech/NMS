@@ -553,6 +553,8 @@ export interface UpdateStatus {
   current_version: string | null
   latest: string | null
   latest_version: string | null
+  /** Versi yang masih dirakit GitHub, jadi belum bisa dipasang. */
+  building: string | null
   commits: { id: string; version: string | null; at: string; subject: string }[]
   checked_at: string | null
   check_error: string | null

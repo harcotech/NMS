@@ -34,7 +34,8 @@ export function FormDialog({
 }) {
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[90svh] overflow-y-auto">
+      {/* Kolom minmax(0,1fr): isi yang panjang, seperti contoh perintah, digeser di tempatnya sendiri. */}
+      <DialogContent className="max-h-[90svh] grid-cols-[minmax(0,1fr)] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>

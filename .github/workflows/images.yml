@@ -1,0 +1,35 @@
+# Rakit image NMS supaya server cukup mengunduhnya. Lihat deploy/docker/publish.sh dan Docs/DEPLOYMENT.md bagian 2.
+name: Rakit image
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # Senin 02:00 WIB: ambil perbaikan keamanan image dasar untuk versi terbaru.
+    - cron: '0 19 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: images
+  cancel-in-progress: true
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Masuk ke ghcr.io
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Rakit dan kirim
+        run: |
+          docker buildx create --use --driver docker-container
+          IMAGES="ghcr.io/${GITHUB_REPOSITORY,,}" COMMIT="$GITHUB_SHA" bash deploy/docker/publish.sh

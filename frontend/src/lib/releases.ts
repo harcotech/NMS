@@ -13,6 +13,16 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.5.0',
+    date: '30 Des 2026',
+    title: 'Pembaruan lebih cepat',
+    features: [
+      'NMS dirakit di GitHub, jadi server cukup mengunduh hasilnya dan tidak lagi terbebani.',
+      'Menu Pembaruan memberi tahu bila versi baru masih dirakit.',
+      'Jendela Pantau dari MikroTik tidak lagi terpotong.',
+    ],
+  },
+  {
     version: 'v1.4.1',
     date: '30 Des 2026',
     title: 'Riwayat versi',

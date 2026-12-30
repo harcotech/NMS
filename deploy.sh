@@ -14,6 +14,10 @@ set -euo pipefail
 
 DOMAIN=${NMS_DOMAIN:-nms.harco.web.id}
 REPO=${NMS_REPO:-https://github.com/harcotech/NMS.git}
+# Dirakit GitHub di setiap push (.github/workflows/images.yml), dengan tag COMMIT-NAMA.
+IMAGES=${NMS_IMAGES:-ghcr.io/harcotech/nms}
+# Setelah selama ini, hasil rakitan GitHub dianggap tidak akan ada dan server merakit sendiri.
+IMAGES_WAIT_MINUTES=60
 DIR=/opt/nms
 ACME=/var/www/nms-acme
 KEEP_BACKUPS_DAYS=14
@@ -123,7 +127,8 @@ check_clock() {
 fetch_code() {
   say "Mengambil kode terbaru"
   if [ -d $DIR/.git ]; then
-    git -C $DIR pull --ff-only
+    git -C $DIR fetch -q origin
+    git -C $DIR merge --ff-only "$(installable "$(git -C $DIR rev-parse HEAD)")"
   else
     [ ! -e $DIR ] || [ -z "$(ls -A $DIR)" ] || die "$DIR sudah ada dan bukan hasil pemasangan NMS."
     git clone "$REPO" $DIR
@@ -207,6 +212,42 @@ write_internal_certificate() {
   chmod 640 deploy/certs/*.pem
 }
 
+# publish.sh mengirim image frontend paling akhir, jadi keberadaannya berarti semua image commit itu siap.
+images_ready() { # commit
+  # GitHub hanya merakit untuk x86_64.
+  [ "$(uname -m)" = x86_64 ] && timeout 30 docker buildx imagetools inspect "$IMAGES:$1-frontend" >/dev/null 2>&1
+}
+
+# Commit terbaru di GitHub yang bisa dipasang; bila tidak ada yang lebih baru, commit yang diberikan. Commit yang
+# masih dirakit GitHub dilewati, kecuali sudah terlalu lama.
+installable() { # commit
+  local commit newest age
+  newest=$(git -C $DIR rev-parse origin/HEAD)
+  for commit in $(git -C $DIR rev-list -n 10 "$1..$newest"); do
+    age=$((($(date +%s) - $(git -C $DIR log -n 1 --format=%ct "$commit")) / 60))
+    if images_ready "$commit" || { [ "$commit" = "$newest" ] && [ $age -ge $IMAGES_WAIT_MINUTES ]; }; then
+      echo "$commit"
+      return 0
+    fi
+  done
+  echo "$1"
+}
+
+# Unduh semuanya dulu, baru ganti nama yang dipakai Compose, jadi unduhan yang gagal tidak mengubah apa pun.
+pull_images() { # commit
+  local names name
+  names=$(docker compose config --images | sed -n 's/^nms-//p' | sort -u)
+  [ -n "$names" ] || die "daftar image NMS tidak terbaca dari Compose."
+  for name in $names; do
+    docker pull -q "$IMAGES:$1-$name" ||
+      die "image $name gagal diunduh. Versi yang sedang berjalan tidak berubah; coba lagi nanti."
+  done
+  for name in $names; do
+    docker tag "$IMAGES:$1-$name" "nms-$name"
+    docker image rm "$IMAGES:$1-$name" >/dev/null
+  done
+}
+
 # Build berjalan di container terpisah dengan batas RAM dan prioritas CPU rendah. Bila memori kurang, yang
 # dihentikan adalah build, bukan aplikasi lain di server ini.
 build_images() {
@@ -233,14 +274,23 @@ build_images() {
 }
 
 start_stack() {
-  local database old_image=
+  local database commit old_image=
   database=$(docker compose ps -q --status running postgres 2>/dev/null || true)
   if [ -n "$database" ]; then
     old_image=$(docker inspect -f '{{.Image}}' "$database")
     backup
   fi
-  say "Membangun dan menjalankan NMS (pertama kali bisa 10-30 menit)"
-  build_images
+  commit=$(git rev-parse HEAD)
+  if images_ready "$commit"; then
+    say "Mengunduh dan menjalankan NMS"
+    pull_images "$commit"
+    # Sisa dari saat server masih merakit sendiri; bisa beberapa GB.
+    drop_build_cache
+  else
+    say "Merakit dan menjalankan NMS di server ini (bisa 30 menit atau lebih)"
+    echo "Hasil rakitan GitHub tidak bisa diunduh: belum selesai, gagal, atau paketnya belum publik."
+    build_images
+  fi
   # Perbaikan keamanan PostgreSQL; versi utamanya tetap.
   docker compose pull --ignore-buildable --quiet
   docker compose up -d --wait --remove-orphans
@@ -442,10 +492,17 @@ version_of() { # commit
 
 # Bandingkan versi yang berjalan dengan GitHub.
 check_update() {
-  local current latest commit version error=
+  local current latest newest commit version building= error=
   timeout 60 git -C $DIR fetch -q origin || error="GitHub tidak bisa dihubungi dari server."
   current=$(cat $UPDATE/status/deployed 2>/dev/null || true)
-  latest=$(git -C $DIR rev-parse origin/HEAD)
+  newest=$(git -C $DIR rev-parse origin/HEAD)
+  latest=$(installable "${current:-$newest}")
+  if [ "$latest" != "$newest" ]; then
+    building=$(version_of "$newest")
+    building=${building:-${newest:0:7}}
+  elif [ -z "$error" ] && [ "$latest" != "$current" ] && ! images_ready "$latest"; then
+    error="Hasil rakitan GitHub untuk versi terbaru tidak tersedia, jadi server akan merakit sendiri (bisa 30 menit atau lebih)."
+  fi
   for commit in $current $latest $(git -C $DIR rev-list -n 30 "${current:-$latest}..$latest"); do
     version=$(version_of "$commit")
     if [ -n "$version" ]; then printf '%s\t%s\n' "$commit" "$version"; fi
@@ -453,7 +510,7 @@ check_update() {
   if [ -n "$current" ]; then
     git -C $DIR log -n 30 --format='%H%x09%ct%x09%s' "$current..$latest" | write_status commits
   fi
-  printf 'latest=%s\nchecked_at=%s\nerror=%s\n' "$latest" "$(date +%s)" "$error" | write_status check
+  printf 'latest=%s\nbuilding=%s\nchecked_at=%s\nerror=%s\n' "$latest" "$building" "$(date +%s)" "$error" | write_status check
 }
 
 write_run() { # state finished_at

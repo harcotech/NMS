@@ -16,6 +16,7 @@ const base: UpdateStatus = {
   current_version: null,
   latest: 'bbbbbbb222',
   latest_version: 'v1.0.0',
+  building: null,
   commits: [{ id: 'bbbbbbb222', version: 'v1.0.0', at: '2026-12-26T00:00:00Z', subject: 'Perbaiki grafik' }],
   checked_at: '2026-12-26T00:00:00Z',
   check_error: null,
@@ -63,6 +64,14 @@ it('menampilkan nomor versi, atau kode commit bila belum bernomor', async () => 
   expect(container.textContent).toContain('Terpasang aaaaaaa, terbaru v1.0.0.')
   await userEvent.click(screen.getByRole('button', { name: 'Perbarui sekarang' }))
   expect(screen.getByText('Perbarui ke v1.0.0?')).toBeTruthy()
+})
+
+it('tidak menawarkan versi yang masih dirakit di GitHub', async () => {
+  status = { ...base, latest: base.current, latest_version: 'v1.0.0', commits: [], building: 'v1.0.1' }
+  const { container } = open()
+  await screen.findByText('Versi baru sedang disiapkan')
+  expect(container.textContent).toContain('v1.0.1 masih dirakit di GitHub')
+  expect(screen.queryByRole('button', { name: /Perbarui|Pasang/ })).toBeNull()
 })
 
 it('menampilkan sebab kegagalan dan tetap bisa dicoba lagi', async () => {

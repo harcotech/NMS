@@ -93,8 +93,8 @@ export function UpdatePage() {
           onConfirm={() => start.mutate()}
           onClose={() => setAsking(false)}
         >
-          Database dicadangkan dulu. Prosesnya bisa 15-30 menit atau lebih, dan NMS tetap berjalan sampai versi baru siap.
-          Saat berganti versi, halaman dan pemantauan terputus sebentar.
+          Database dicadangkan dulu, lalu server mengunduh versi yang sudah dirakit GitHub. Bila hasilnya tidak tersedia,
+          server merakit sendiri dan itu bisa 30 menit atau lebih. NMS tetap berjalan sampai versi baru siap. Saat berganti versi, halaman dan pemantauan terputus sebentar.
         </Confirm>
       )}
     </>
@@ -186,7 +186,9 @@ function Versions({
     <Card className="gap-4 p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
-          <p className="font-medium">{outdated ? 'Versi baru tersedia' : 'NMS sudah versi terbaru'}</p>
+          <p className="font-medium">
+            {outdated ? 'Versi baru tersedia' : data.building ? 'Versi baru sedang disiapkan' : 'NMS sudah versi terbaru'}
+          </p>
           <p className="text-sm text-muted-foreground">
             Terpasang <Version number={data.current_version} commit={data.current} />
             {outdated && (
@@ -197,16 +199,24 @@ function Versions({
             . Diperiksa {ago(data.checked_at)}.
           </p>
         </div>
-        <Button variant={outdated ? 'default' : 'outline'} disabled={busy} onClick={onUpdate}>
-          <Download aria-hidden /> {outdated ? 'Perbarui sekarang' : 'Pasang ulang'}
-        </Button>
+        {(outdated || !data.building) && (
+          <Button variant={outdated ? 'default' : 'outline'} disabled={busy} onClick={onUpdate}>
+            <Download aria-hidden /> {outdated ? 'Perbarui sekarang' : 'Pasang ulang'}
+          </Button>
+        )}
       </div>
       {data.check_error && (
         <p role="alert" className="flex items-start gap-2 text-sm text-destructive">
           <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden /> {data.check_error}
         </p>
       )}
-      {!outdated && (
+      {data.building && (
+        <p className="flex items-start gap-2 text-sm">
+          <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin text-primary dark:text-blue-300" aria-hidden />
+          {data.building} masih dirakit di GitHub, dan bisa dipasang dari sini setelah selesai.
+        </p>
+      )}
+      {!outdated && !data.building && (
         <p className="text-sm text-muted-foreground">
           Pasang ulang mengambil perbaikan keamanan PostgreSQL dan image dasar. Cukup sebulan sekali.
         </p>

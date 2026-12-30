@@ -25,13 +25,25 @@ Domainnya `nms.harco.web.id`; untuk domain lain: `sudo NMS_DOMAIN=nms.contoh.id 
 - **Server yang juga menjadi router, VPN, atau hypervisor:** Docker mengubah aturan firewall `FORWARD` dan bisa memutus
   lalu lintas yang diteruskan. Skrip meminta konfirmasi sebelum memasang Docker di server seperti itu.
 - Sertifikat diperpanjang otomatis oleh certbot.
-- Build dibatasi pada RAM yang sedang kosong dikurangi 300 MB, dengan prioritas CPU rendah, supaya aplikasi lain di
-  server tidak terganggu. Skrip berhenti sebelum build bila memori kosong kurang.
+- Image NMS diunduh dari `ghcr.io/harcotech/nms` (lihat bagian 2). Bila tidak tersedia, server merakit sendiri: dibatasi pada
+  RAM yang sedang kosong dikurangi 300 MB, dengan prioritas CPU rendah, supaya aplikasi lain di server tidak terganggu.
+  Skrip berhenti sebelum merakit bila memori kosong kurang.
 
 ## 2. Perbarui
 
-**Dari web:** menu **Pembaruan** (admin), lalu **Perbarui sekarang**. Versi baru di GitHub terdeteksi paling lama sekitar
-6 menit setelah di-push; **Periksa sekarang** mempercepatnya. Bila gagal, sebab dan akhir log tampil di halaman itu.
+**Dari web:** menu **Pembaruan** (admin), lalu **Perbarui sekarang**. Bila gagal, sebab dan akhir log tampil di halaman itu.
+
+**Perakitan di GitHub:** setiap push ke `main` dirakit GitHub Actions (`.github/workflows/images.yml`) menjadi satu paket,
+`ghcr.io/harcotech/nms`, dengan tag `COMMIT-NAMA`. Server memeriksa tiap 5 menit dan baru menawarkan versi yang rakitannya sudah
+selesai; **Periksa sekarang** mempercepatnya. Selama belum selesai, halaman Pembaruan menulis versi mana yang masih dirakit.
+
+- **Sekali saja, setelah rakitan pertama selesai:** jadikan paketnya publik di GitHub, di **Packages** > **nms** > **Package
+  settings** > **Change visibility**. Tanpa itu server tidak bisa mengunduhnya. Isinya sama dengan kode di repo ini, tanpa
+  rahasia, dan paket yang sudah publik tidak bisa dijadikan privat lagi.
+- Bila rakitan tidak ada setelah 60 menit (gagal, atau paketnya belum publik), versinya tetap ditawarkan dan server merakit
+  sendiri, 30 menit atau lebih. Sebab kegagalannya ada di tab **Actions** di GitHub.
+- Tiap Senin 02:00 WIB versi terbaru dirakit ulang dengan perbaikan keamanan image dasar. GitHub mematikan jadwal ini bila
+  repo tidak aktif 60 hari; nyalakan lagi di tab **Actions**.
 
 **Nomor versi** `vX.Y.Z` dihitung otomatis: `X.Y` dari `deploy/version`, dan `Z` naik satu di setiap commit. Untuk fitur besar,
 naikkan isi `deploy/version`, misalnya `1.0` menjadi `1.1`; `Z` kembali ke 0. Commit sebelum berkas itu ada tampil sebagai kode
@@ -55,8 +67,8 @@ sudo systemctl disable --now nms-request.path nms-check.timer
 
 Pembaruan berikutnya dari terminal mengaktifkannya lagi. Log layanan: `journalctl -u nms-request`.
 
-Database dicadangkan dulu, lalu versi terbaru dibangun dan migrasi diterapkan. Image dasar dan PostgreSQL 17 ikut ditarik ke
-rilis perbaikan terbaru, jadi jalankan ini minimal sebulan sekali walau tidak ada fitur baru. Halaman terputus sebentar saat
+Database dicadangkan dulu, lalu image versi itu diunduh dan migrasi diterapkan. PostgreSQL 17 ikut ditarik ke rilis perbaikan
+terbaru, jadi jalankan ini minimal sebulan sekali walau tidak ada fitur baru. Halaman terputus sebentar saat
 container diganti.
 
 ### Kembali ke versi sebelumnya
