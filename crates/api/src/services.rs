@@ -1,4 +1,5 @@
-//! Layanan yang diperiksa worker langsung dari server NMS: website, port TCP, dan ping.
+//! Layanan yang diperiksa worker langsung dari server NMS (website, port TCP, dan ping), serta Netwatch yang
+//! diperiksa MikroTik.
 
 use std::collections::HashMap;
 
@@ -26,6 +27,8 @@ enum Kind {
     Http,
     Tcp,
     Ping,
+    /// Dibuat lewat `netwatch::add`.
+    Netwatch,
 }
 
 #[derive(Clone, Copy, Serialize, sqlx::Type)]
@@ -44,7 +47,8 @@ pub struct Settings {
     #[validate(length(min = 1, max = 128, message = "harus 1 sampai 128 karakter"))]
     name: String,
     kind: Kind,
-    /// URL lengkap untuk `http`; nama host atau alamat IP untuk `tcp` dan `ping`.
+    /// URL lengkap untuk `http`; nama host atau alamat IP untuk `tcp` dan `ping`; pengenal Netwatch di
+    /// routernya untuk `netwatch`.
     #[validate(length(min = 1, max = 2048, message = "harus 1 sampai 2048 karakter"))]
     target: String,
     #[validate(range(min = 1, max = 65535, message = "harus 1 sampai 65535"))]
@@ -91,11 +95,12 @@ impl Settings {
         let target = match self.kind {
             Kind::Http => check_url(&self.target),
             Kind::Tcp | Kind::Ping => check_host(&self.target),
+            Kind::Netwatch => Ok(()),
         };
         target.map_err(|reason| ApiError::field("target", reason))?;
         match (self.kind, self.port) {
             (Kind::Tcp, None) => return Err(ApiError::field("port", "wajib diisi")),
-            (Kind::Http | Kind::Ping, Some(_)) => {
+            (Kind::Http | Kind::Ping | Kind::Netwatch, Some(_)) => {
                 return Err(ApiError::field("port", "hanya untuk jenis tcp"));
             }
             _ => {}
@@ -141,6 +146,25 @@ pub struct Patch {
 }
 
 impl Patch {
+    /// Cara memeriksanya diatur di router, jadi hanya nama dan pantauannya yang bisa diubah di sini.
+    fn check_netwatch(&self) -> ApiResult<()> {
+        for (name, filled) in [
+            ("target", self.target.is_some()),
+            ("port", self.port.is_some()),
+            ("keyword", self.keyword.is_some()),
+            ("expected_status", self.expected_status.is_some()),
+            ("ignore_tls", self.ignore_tls.is_some()),
+            ("interval_sec", self.interval_sec.is_some()),
+            ("timeout_sec", self.timeout_sec.is_some()),
+            ("retries", self.retries.is_some()),
+        ] {
+            if filled {
+                return Err(ApiError::field(name, "diatur di Netwatch MikroTik"));
+            }
+        }
+        Ok(())
+    }
+
     fn apply(self, old: Settings) -> Settings {
         Settings {
             name: self.name.unwrap_or(old.name),
@@ -171,9 +195,17 @@ pub struct Service {
     #[serde(with = "time::serde::rfc3339::option")]
     last_checked_at: Option<OffsetDateTime>,
     last_latency_ms: Option<f64>,
+    /// Hanya dari Netwatch jenis icmp.
+    last_loss_percent: Option<f64>,
     last_error: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
     cert_expires_at: Option<OffsetDateTime>,
+    /// Router yang memeriksa; hanya untuk `netwatch`, begitu juga tiga kolom sesudahnya.
+    device_id: Option<Uuid>,
+    device_name: Option<String>,
+    /// Kosong bila Netwatch-nya sudah tidak ada di router.
+    probe_kind: Option<String>,
+    probe_host: Option<String>,
     /// Persen pemeriksaan yang berhasil; kosong bila belum ada pemeriksaan.
     uptime_24h: Option<f64>,
     uptime_7d: Option<f64>,
@@ -198,9 +230,13 @@ macro_rules! select_service {
         concat!(
             "SELECT s.id, s.name, s.kind, s.target, s.port, s.keyword, s.expected_status,
                     s.ignore_tls, s.interval_sec, s.timeout_sec, s.retries, s.enabled, s.status,
-                    s.status_since, s.last_checked_at, s.last_latency_ms, s.last_error,
-                    s.cert_expires_at, h.uptime_24h, h.uptime_7d, h.uptime_30d
-             FROM services s CROSS JOIN LATERAL (
+                    s.status_since, s.last_checked_at, s.last_latency_ms, s.last_loss_percent,
+                    s.last_error, s.cert_expires_at, s.device_id, d.name AS device_name,
+                    p.kind AS probe_kind, p.host AS probe_host, h.uptime_24h, h.uptime_7d, h.uptime_30d
+             FROM services s
+             LEFT JOIN devices d ON d.id = s.device_id
+             LEFT JOIN netwatch_probes p ON p.device_id = s.device_id AND p.key = s.target
+             CROSS JOIN LATERAL (
                  SELECT 100.0::float8 * (sum(checks - failures) FILTER (WHERE day))::float8
                             / sum(checks) FILTER (WHERE day) AS uptime_24h,
                         100.0::float8 * (sum(checks - failures) FILTER (WHERE week))::float8
@@ -316,6 +352,9 @@ pub async fn create(
     State(state): State<AppState>,
     ApiJson(input): ApiJson<Settings>,
 ) -> ApiResult<(StatusCode, Json<Service>)> {
+    if input.kind == Kind::Netwatch {
+        return Err(ApiError::field("kind", "pakai POST /services/netwatch"));
+    }
     input.check()?;
     let id = Uuid::new_v4();
     let mut tx = state.db.begin().await?;
@@ -361,6 +400,9 @@ pub async fn update(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(ApiError::NotFound)?;
+    if old.kind == Kind::Netwatch {
+        patch.check_netwatch()?;
+    }
     let new = patch.apply(old);
     new.validate()?;
     new.check()?;
@@ -416,6 +458,8 @@ pub struct CheckPoint {
     at: OffsetDateTime,
     latency_ms: Option<f64>,
     latency_ms_max: Option<f64>,
+    loss_percent: Option<f64>,
+    loss_percent_max: Option<f64>,
     uptime_percent: f64,
     failures: i64,
 }
@@ -437,6 +481,7 @@ pub async fn checks(
         &state.db,
         "SELECT date_bin(make_interval(secs => $4), checked_at, 'epoch') AS at,
                 avg(latency_ms) AS latency_ms, max(latency_ms) AS latency_ms_max,
+                avg(loss_percent) AS loss_percent, max(loss_percent) AS loss_percent_max,
                 100.0::float8 * count(*) FILTER (WHERE ok) / count(*) AS uptime_percent,
                 count(*) FILTER (WHERE NOT ok) AS failures
          FROM service_checks

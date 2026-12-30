@@ -171,6 +171,40 @@ sama. Sertifikat HTTPS yang hampir habis juga dikabarkan.
 - `NMS tidak bisa mengirim ping`: sysctl `net.ipv4.ping_group_range` di container tidak mencakup uid 10001. Bawaan Docker
   sudah mengizinkannya.
 
+### Cek upstream dari MikroTik (Netwatch)
+
+Pemeriksaan di atas memakai internet server NMS. Untuk mengetahui apakah upstream **kantor** bermasalah, tujuannya harus
+diperiksa oleh router: MikroTik mengeceknya dengan Netwatch, lalu NMS membaca hasilnya lewat SNMP tiap 10 detik.
+
+1. RouterOS harus 7.25 ke atas, dan routernya sudah ada di menu **Perangkat** dengan status Up. Tidak perlu password atau
+   aturan firewall baru.
+2. Di terminal MikroTik (diuji di RouterOS 7.25.3):
+
+   ```
+   /tool netwatch add name="Google DNS" host=8.8.8.8 type=icmp interval=10s thr-avg=150ms thr-loss-percent=30
+   /tool netwatch add name="Cloudflare DNS" host=1.1.1.1 type=icmp interval=10s thr-avg=150ms thr-loss-percent=30
+   /tool netwatch add name="Cari nama di DNS" host=google.com type=dns dns-server=8.8.8.8 interval=10s
+   /tool netwatch add name="Meta" host=[:resolve facebook.com] type=icmp interval=10s thr-avg=150ms thr-loss-percent=30
+   /tool netwatch add name="WhatsApp" host=[:resolve web.whatsapp.com] type=tcp-conn port=443 interval=10s
+   ```
+
+3. Di NMS: menu **Layanan** > **Dari MikroTik**, pilih tujuannya, lalu **Pantau**.
+
+- `thr-avg` dan `thr-loss-percent` adalah batas kapan MikroTik menyatakan down. Bawaannya 100 ms dan 85%, jadi tanpa
+  `thr-loss-percent` loss 50% masih dianggap up.
+- Ping (`icmp`) mengirim 10 paket tiap kali, jadi kegagalannya langsung dikabarkan. Jenis lain hanya mencoba sekali, jadi NMS
+  menunggu pemeriksaan berikutnya, paling lama sekitar 20 detik.
+- Jenis `icmp` dan `tcp-conn` hanya menerima alamat IP. `[:resolve ...]` menyimpan alamat saat perintah dijalankan; bila
+  tujuannya pindah alamat, isi ulang `host`-nya.
+- Pesan `[DOWN]` menyebut nama router dan berapa tujuan yang down saat itu. Semua down berarti upstream; hanya sebagian
+  berarti jalur ke tujuan itu.
+- Selama router dalam mode maintenance, pesannya ditahan. Yang masih down setelah maintenance selesai baru dikabarkan.
+- Beri setiap Netwatch nama yang berbeda. Mengganti namanya di MikroTik memutus pantauannya di NMS.
+- Setelah router menyala, Netwatch baru bekerja 5 menit kemudian (`startup-delay`). Selama itu NMS tidak menganggapnya down.
+- Bila upstream mati total dan router tidak terjangkau lewat jalur lain, yang muncul adalah perangkat down, bukan rincian per
+  tujuan.
+- Upstream lebih dari satu: buat Netwatch per upstream dan arahkan masing-masing dengan rute atau `src-address` di MikroTik.
+
 ### Jalur antar-switch dan redaman SFP
 
 - Laporan port putus dari `collector` langsung diperiksa ulang ke kedua switch. Tanpa collector, perubahan baru diketahui

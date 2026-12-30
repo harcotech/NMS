@@ -2,6 +2,7 @@ pub mod checks;
 pub mod correlate;
 pub mod gateway;
 pub mod host;
+pub mod netwatch;
 pub mod notify;
 pub mod outbox;
 pub mod poll;

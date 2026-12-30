@@ -1,10 +1,11 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Globe, type LucideIcon, Plug, Plus, Radar } from 'lucide-react'
+import { Globe, type LucideIcon, Plug, Plus, Radar, Router } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { Link } from 'react-router'
 
 import { Pagination } from '@/components/fields'
 import { Heartbeat } from '@/components/heartbeat'
+import { NetwatchDialog } from '@/components/netwatch-dialog'
 import { ServiceDialog } from '@/components/service-dialog'
 import { EmptyState, QueryView } from '@/components/states'
 import { CertificateBadge, ServiceBadge } from '@/components/status'
@@ -13,15 +14,15 @@ import { Card } from '@/components/ui/card'
 import { api, type Page, type Service, type ServiceKind } from '@/lib/api'
 import { usePermissions } from '@/lib/auth'
 import { ago, latency } from '@/lib/format'
-import { endpoint, percent } from '@/lib/services'
+import { endpoint, loss, percent } from '@/lib/services'
 
 const LIMIT = 24
-const ICON: Record<ServiceKind, LucideIcon> = { http: Globe, tcp: Plug, ping: Radar }
+const ICON: Record<ServiceKind, LucideIcon> = { http: Globe, tcp: Plug, ping: Radar, netwatch: Router }
 
 export function ServicesPage() {
   const { admin } = usePermissions()
   const [offset, setOffset] = useState(0)
-  const [adding, setAdding] = useState(false)
+  const [adding, setAdding] = useState<'service' | 'netwatch'>()
   const query = useQuery({
     queryKey: ['services', 'list', offset],
     placeholderData: keepPreviousData,
@@ -32,9 +33,14 @@ export function ServicesPage() {
       <div className="flex items-center justify-between gap-2">
         <h1 className="text-2xl font-semibold tracking-tight">Layanan</h1>
         {admin && (
-          <Button onClick={() => setAdding(true)}>
-            <Plus aria-hidden /> Tambah layanan
-          </Button>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="outline" onClick={() => setAdding('netwatch')}>
+              <Router aria-hidden /> Dari MikroTik
+            </Button>
+            <Button onClick={() => setAdding('service')}>
+              <Plus aria-hidden /> Tambah layanan
+            </Button>
+          </div>
         )}
       </div>
       <QueryView query={query}>
@@ -61,7 +67,8 @@ export function ServicesPage() {
           )
         }
       </QueryView>
-      {adding && <ServiceDialog onClose={() => setAdding(false)} />}
+      {adding === 'service' && <ServiceDialog onClose={() => setAdding(undefined)} />}
+      {adding === 'netwatch' && <NetwatchDialog onClose={() => setAdding(undefined)} />}
     </>
   )
 }
@@ -85,7 +92,9 @@ function ServiceCard({ service }: { service: Service }) {
               {service.name}
             </Link>
           </h2>
-          <p className="truncate text-xs text-muted-foreground">{endpoint(service)}</p>
+          <p className="truncate text-xs text-muted-foreground" title={endpoint(service)}>
+            {endpoint(service)}
+          </p>
         </div>
         <ServiceBadge service={service} />
       </div>
@@ -98,7 +107,11 @@ function ServiceCard({ service }: { service: Service }) {
       )}
       <dl className="mt-auto grid grid-cols-3 gap-3 text-sm">
         <Fact label="24 jam">{percent(service.uptime_24h)}</Fact>
-        <Fact label="30 hari">{percent(service.uptime_30d)}</Fact>
+        {service.last_loss_percent == null ? (
+          <Fact label="30 hari">{percent(service.uptime_30d)}</Fact>
+        ) : (
+          <Fact label="Packet loss">{loss(service.last_loss_percent)}</Fact>
+        )}
         <Fact label="Respons">{latency(service.last_latency_ms)}</Fact>
       </dl>
       <CertificateBadge service={service} />

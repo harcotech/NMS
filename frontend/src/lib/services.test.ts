@@ -8,7 +8,7 @@ import { expect, it } from 'vitest'
 import { alertUrl, latency } from '@/lib/format'
 import { affected } from '@/lib/live'
 import { seriesOption } from '@/lib/series-option'
-import { certDays, endpoint, outages, percent } from '@/lib/services'
+import { certDays, endpoint, loss, outages, percent } from '@/lib/services'
 
 register([LineChart, GridComponent, MarkAreaComponent, SVGRenderer])
 
@@ -20,6 +20,11 @@ it('alamat, respons, dan tautan alert', () => {
   expect(endpoint({ kind: 'http', target: 'https://contoh.id', port: null })).toBe('https://contoh.id')
   expect(endpoint({ kind: 'tcp', target: '10.0.0.1', port: 22 })).toBe('10.0.0.1:22')
   expect(endpoint({ kind: 'tcp', target: '2001:db8::1', port: 22 })).toBe('[2001:db8::1]:22')
+  const probe = { kind: 'netwatch', target: 'Meta', port: null, device_name: 'Pusat' } as const
+  expect(endpoint({ ...probe, probe_kind: 'icmp', probe_host: '8.8.8.8' })).toBe('Ping 8.8.8.8 dari Pusat')
+  // Sudah tidak ada di router.
+  expect(endpoint({ ...probe, probe_kind: null, probe_host: null })).toBe('Meta dari Pusat')
+  expect([null, 0, 0.01, 12.34, 100].map(loss)).toEqual(['-', '0%', '0,1%', '12,4%', '100%'])
   expect([null, 0.42, 128.6].map(latency)).toEqual(['-', '0,4 ms', '129 ms'])
   expect(alertUrl({ device_id: 'd', service_id: null })).toBe('/devices/d')
   expect(alertUrl({ device_id: null, service_id: 's' })).toBe('/services/s')

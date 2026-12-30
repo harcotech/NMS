@@ -12,6 +12,7 @@ mod links;
 pub mod logs;
 mod maintenance;
 mod monitoring;
+mod netwatch;
 mod notifications;
 mod optics;
 pub mod password;
@@ -110,6 +111,8 @@ pub fn router(state: AppState, cors: CorsLayer) -> Router {
         .route("/dashboard/link-history", get(links::history))
         .route("/reports/availability", get(reports::availability))
         .route("/services", get(services::list).post(services::create))
+        .route("/services/netwatch", post(netwatch::add))
+        .route("/netwatch", get(netwatch::list))
         .route(
             "/services/{id}",
             get(services::get)

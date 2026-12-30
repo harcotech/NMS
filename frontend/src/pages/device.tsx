@@ -112,7 +112,7 @@ function Header({ device }: { device: Device }) {
           onConfirm={() => remove.mutate()}
           onClose={() => setDialog(undefined)}
         >
-          Seluruh riwayat metrik dan alert perangkat ini ikut terhapus dan tidak bisa dikembalikan.
+          Seluruh riwayat metrik, alert, dan pantauan Netwatch perangkat ini ikut terhapus dan tidak bisa dikembalikan.
         </Confirm>
       )}
     </>

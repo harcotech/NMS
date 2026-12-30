@@ -31,10 +31,10 @@ const CERT_CRITICAL_DAYS: i64 = 7;
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Target {
-    id: Uuid,
-    name: String,
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
     kind: String,
-    target: String,
+    pub(crate) target: String,
     port: Option<i32>,
     keyword: Option<String>,
     expected_status: Option<i32>,
@@ -93,7 +93,7 @@ pub async fn load(db: &PgPool) -> Result<Vec<Target>, AppError> {
     sqlx::query_as(concat!(
         "SELECT ",
         columns!(),
-        " FROM services WHERE enabled"
+        " FROM services WHERE enabled AND kind <> 'netwatch'"
     ))
     .fetch_all(db)
     .await
@@ -205,12 +205,50 @@ pub async fn examine(
     record(db, zone, target, at, verdict).await
 }
 
+/// Pengaturan dan status yang tersimpan. Barisnya sudah dikunci.
 #[derive(sqlx::FromRow)]
-struct Current {
+pub(crate) struct Current {
     #[sqlx(flatten)]
-    target: Target,
-    status: String,
+    pub(crate) target: Target,
+    pub(crate) status: String,
     status_since: Option<OffsetDateTime>,
+    pub(crate) last_error: Option<String>,
+}
+
+/// Netwatch aktif di satu perangkat, dikunci.
+pub(crate) async fn watched(
+    tx: &mut PgConnection,
+    device_id: Uuid,
+) -> Result<Vec<Current>, AppError> {
+    sqlx::query_as(concat!(
+        "SELECT ",
+        columns!(),
+        ", status, status_since, last_error FROM services
+         WHERE device_id = $1 AND enabled ORDER BY id FOR UPDATE"
+    ))
+    .bind(device_id)
+    .fetch_all(tx)
+    .await
+    .map_err(Into::into)
+}
+
+/// Satu pemeriksaan yang siap disimpan. `error` kosong berarti berhasil.
+#[derive(Debug, Default)]
+pub(crate) struct Sample {
+    pub(crate) error: Option<String>,
+    pub(crate) latency_ms: Option<f64>,
+    pub(crate) loss_percent: Option<f64>,
+    pub(crate) cert_expires_at: Option<OffsetDateTime>,
+}
+
+/// Router yang memeriksa, dan berapa tujuannya yang sedang gagal. Membantu membedakan upstream yang mati dari
+/// satu tujuan yang mati.
+pub(crate) struct Origin<'a> {
+    pub(crate) device: &'a str,
+    pub(crate) down: usize,
+    pub(crate) total: usize,
+    /// Router sedang maintenance: pesannya ditahan sampai saat ini.
+    pub(crate) muted_until: Option<OffsetDateTime>,
 }
 
 /// `at`: awal pemeriksaan, jadi pesan menyebut kapan gangguannya pertama terlihat.
@@ -226,7 +264,7 @@ pub async fn record(
     let current: Option<Current> = sqlx::query_as(concat!(
         "SELECT ",
         columns!(),
-        ", status, status_since FROM services WHERE id = $1 AND enabled FOR UPDATE"
+        ", status, status_since, last_error FROM services WHERE id = $1 AND enabled FOR UPDATE"
     ))
     .bind(service_id)
     .fetch_optional(&mut *tx)
@@ -235,12 +273,19 @@ pub async fn record(
     let Some(current) = current.filter(|c| c.target == *target) else {
         return Ok(());
     };
-    let (ok, latency, cert, error) = match verdict {
+    let sample = match verdict {
         Verdict::Up {
             latency_ms,
             cert_expires_at,
-        } => (true, Some(latency_ms), cert_expires_at, None),
-        Verdict::Down(error) => (false, None, None, Some(error)),
+        } => Sample {
+            latency_ms: Some(latency_ms),
+            cert_expires_at,
+            ..Sample::default()
+        },
+        Verdict::Down(error) => Sample {
+            error: Some(error),
+            ..Sample::default()
+        },
         Verdict::Broken(error) => {
             tracing::error!(service = %service_id, %error, "layanan tidak bisa diperiksa");
             sqlx::query("UPDATE services SET last_checked_at = $2, last_error = $3 WHERE id = $1")
@@ -253,15 +298,38 @@ pub async fn record(
             return Ok(tx.commit().await?);
         }
     };
+    apply(&mut tx, zone, &current, at, sample, None).await?;
+    Ok(tx.commit().await?)
+}
+
+/// Simpan satu pemeriksaan beserta akibatnya: status, alert, dan pesannya.
+pub(crate) async fn apply(
+    tx: &mut PgConnection,
+    zone: &AppTimezone,
+    current: &Current,
+    at: OffsetDateTime,
+    sample: Sample,
+    origin: Option<&Origin<'_>>,
+) -> Result<(), AppError> {
+    let target = &current.target;
+    let service_id = target.id;
+    let Sample {
+        error,
+        latency_ms,
+        loss_percent,
+        cert_expires_at: cert,
+    } = sample;
+    let ok = error.is_none();
     sqlx::query(
-        "INSERT INTO service_checks (service_id, checked_at, ok, latency_ms, error)
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO service_checks (service_id, checked_at, ok, latency_ms, error, loss_percent)
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(service_id)
     .bind(at)
     .bind(ok)
-    .bind(latency)
+    .bind(latency_ms)
     .bind(&error)
+    .bind(loss_percent)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
@@ -278,7 +346,7 @@ pub async fn record(
     let status = if ok { "up" } else { "down" };
     sqlx::query(
         "UPDATE services SET status = $2, last_checked_at = $3, last_latency_ms = $4,
-                last_error = $5,
+                last_error = $5, last_loss_percent = $8,
                 status_since = CASE WHEN status = $2 THEN status_since ELSE $3 END,
                 cert_expires_at = CASE WHEN $6 THEN $7 ELSE cert_expires_at END
          WHERE id = $1",
@@ -286,39 +354,34 @@ pub async fn record(
     .bind(service_id)
     .bind(status)
     .bind(at)
-    .bind(latency)
+    .bind(latency_ms)
     .bind(&error)
     .bind(ok)
     .bind(cert)
+    .bind(loss_percent)
     .execute(&mut *tx)
     .await?;
     let mut alerted = false;
     if current.status != status {
         tracing::info!(service = %service_id, from = current.status, to = status, "status layanan berubah");
         if let Some(error) = &error {
-            raise(&mut tx, zone, target, at, error).await?;
+            raise(tx, zone, target, at, error, origin).await?;
             alerted = true;
         } else if current.status == "down" {
-            recover(
-                &mut tx,
-                zone,
-                target,
-                at,
-                current.status_since.unwrap_or(at),
-            )
-            .await?;
+            let since = current.status_since.unwrap_or(at);
+            recover(tx, zone, target, at, since, origin).await?;
             alerted = true;
         }
     }
     if ok {
         let watched = cert.filter(|_| !target.ignore_tls);
-        alerted |= certificate(&mut tx, zone, target, at, watched).await?;
+        alerted |= certificate(tx, zone, target, at, watched).await?;
     }
     publish(&mut *tx, &Event::Service { service_id }).await?;
     if alerted {
         publish(&mut *tx, &Event::ServiceAlerts { service_id }).await?;
     }
-    Ok(tx.commit().await?)
+    Ok(())
 }
 
 async fn raise(
@@ -327,6 +390,7 @@ async fn raise(
     target: &Target,
     at: OffsetDateTime,
     error: &str,
+    origin: Option<&Origin<'_>>,
 ) -> Result<(), AppError> {
     let alert: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO alerts (service_id, rule_type, severity, message, dedup_key, triggered_at)
@@ -335,17 +399,62 @@ async fn raise(
     )
     .bind(target.id)
     .bind(DOWN)
-    .bind(format!("Layanan {} down: {error}", target.name))
+    .bind(match origin {
+        Some(from) => format!("{} dari {} down: {error}", target.name, from.device),
+        None => format!("Layanan {} down: {error}", target.name),
+    })
     .bind(at)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some(alert) = alert {
-        let text = format!(
-            "[DOWN] {}\nWaktu: {}\nSebab: {error}",
-            target.name,
-            zone.date_time(at)?
-        );
+    let muted = origin.is_some_and(|o| o.muted_until.is_some());
+    if let Some(alert) = alert.filter(|_| !muted) {
+        let text = down_text(zone, target, at, error, origin)?;
         outbox::queue(tx, alert, &format!("alert:{alert}:down"), "critical", &text).await?;
+    }
+    Ok(())
+}
+
+fn down_text(
+    zone: &AppTimezone,
+    target: &Target,
+    at: OffsetDateTime,
+    error: &str,
+    origin: Option<&Origin<'_>>,
+) -> Result<String, AppError> {
+    let mut text = format!(
+        "[DOWN] {}\nWaktu: {}\nSebab: {error}",
+        target.name,
+        zone.date_time(at)?
+    );
+    if let Some(from) = origin {
+        text.push_str(&format!(
+            "\nDari: {}\nTujuan down: {} dari {}",
+            from.device, from.down, from.total
+        ));
+    }
+    Ok(text)
+}
+
+/// Gangguan yang mulai selama maintenance baru dikabarkan setelahnya, bila belum diakui.
+pub(crate) async fn announce(
+    tx: &mut PgConnection,
+    zone: &AppTimezone,
+    target: &Target,
+    error: &str,
+    origin: &Origin<'_>,
+) -> Result<(), AppError> {
+    let held: Option<(Uuid, OffsetDateTime)> = sqlx::query_as(
+        "SELECT id, triggered_at FROM alerts a
+         WHERE service_id = $1 AND rule_type = $2 AND status = 'open'
+           AND NOT EXISTS (SELECT FROM notification_outbox o WHERE o.alert_id = a.id)",
+    )
+    .bind(target.id)
+    .bind(DOWN)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((alert, at)) = held {
+        let text = down_text(zone, target, at, error, Some(origin))?;
+        outbox::queue_late(tx, alert, &format!("alert:{alert}:down"), "critical", &text).await?;
     }
     Ok(())
 }
@@ -356,6 +465,7 @@ async fn recover(
     target: &Target,
     at: OffsetDateTime,
     since: OffsetDateTime,
+    origin: Option<&Origin<'_>>,
 ) -> Result<(), AppError> {
     // Juga bila alert-nya sudah diselesaikan pengguna: grup tetap menunggu kabar pulihnya.
     let alert: Option<Uuid> = sqlx::query_scalar(
@@ -375,13 +485,17 @@ async fn recover(
     .bind(at)
     .execute(&mut *tx)
     .await?;
-    let text = format!(
+    let mut text = format!(
         "[UP] {}\nWaktu: {}\nDurasi Down: {}",
         target.name,
         zone.date_time(at)?,
         duration(at - since)
     );
-    outbox::queue_followup(tx, alert, &format!("alert:{alert}:up"), &text, None).await?;
+    if let Some(from) = origin {
+        text.push_str(&format!("\nDari: {}", from.device));
+    }
+    let held = origin.and_then(|o| o.muted_until);
+    outbox::queue_followup(tx, alert, &format!("alert:{alert}:up"), &text, held).await?;
     Ok(())
 }
 
@@ -469,26 +583,53 @@ async fn certificate(
     Ok(alert.is_some() || !renewed.is_empty())
 }
 
-/// Layanan yang dijeda tidak diperiksa lagi, jadi status dan alert-nya tidak boleh menggantung.
+/// Layanan yang dijeda, juga Netwatch di perangkat yang dimatikan, tidak diperiksa lagi. Jadi status dan
+/// alert-nya tidak boleh menggantung.
 pub async fn release_paused(db: &PgPool, zone: &AppTimezone) -> Result<(), AppError> {
     let mut tx = db.begin().await?;
-    let paused: Vec<(Uuid, bool)> = sqlx::query_as(
-        "UPDATE services s SET status = 'unknown', status_since = NULL
-         FROM (SELECT id, status = 'down' AS was_down FROM services
-               WHERE NOT enabled AND status <> 'unknown' FOR UPDATE) old
-         WHERE s.id = old.id RETURNING s.id, old.was_down",
+    let paused: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT s.id FROM services s LEFT JOIN devices d ON d.id = s.device_id
+         WHERE NOT (s.enabled AND coalesce(d.enabled, true))
+           AND (s.status <> 'unknown'
+                OR EXISTS (SELECT FROM alerts a
+                           WHERE a.service_id = s.id AND a.status <> 'resolved'))
+         ORDER BY s.id FOR UPDATE OF s",
     )
     .fetch_all(&mut *tx)
     .await?;
+    if !paused.is_empty() {
+        release(&mut tx, zone, &paused, "Pemantauan dijeda.").await?;
+    }
+    Ok(tx.commit().await?)
+}
+
+/// Kembalikan ke belum diketahui, tutup alert-nya, dan kabari grup yang masih menunggu.
+pub(crate) async fn release(
+    tx: &mut PgConnection,
+    zone: &AppTimezone,
+    services: &[Uuid],
+    reason: &str,
+) -> Result<(), AppError> {
+    let down: Vec<Uuid> = sqlx::query_scalar::<_, Option<Uuid>>(
+        "UPDATE services s SET status = 'unknown', status_since = NULL
+         FROM (SELECT id, status = 'down' AS was_down FROM services WHERE id = ANY($1)) old
+         WHERE s.id = old.id RETURNING CASE WHEN old.was_down THEN s.id END",
+    )
+    .bind(services)
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .flatten()
+    .collect();
     let mut closed: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
         "UPDATE alerts a SET status = 'resolved', resolved_at = now()
-         FROM services s WHERE s.id = a.service_id AND NOT s.enabled AND a.status <> 'resolved'
+         FROM services s WHERE s.id = a.service_id AND s.id = ANY($1) AND a.status <> 'resolved'
          RETURNING a.id, s.id, s.name",
     )
+    .bind(services)
     .fetch_all(&mut *tx)
     .await?;
     // Alert yang sudah diselesaikan pengguna: grup tetap menunggu kabar penutupnya.
-    let down: Vec<Uuid> = paused.iter().filter(|p| p.1).map(|p| p.0).collect();
     let silent: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
         "SELECT DISTINCT ON (s.id) a.id, s.id, s.name
          FROM alerts a JOIN services s ON s.id = a.service_id
@@ -499,18 +640,18 @@ pub async fn release_paused(db: &PgPool, zone: &AppTimezone) -> Result<(), AppEr
     .fetch_all(&mut *tx)
     .await?;
     closed.extend(silent);
-    let now = OffsetDateTime::now_utc();
+    let at = zone.date_time(OffsetDateTime::now_utc())?;
     // Alert yang sama bisa ada dua kali; kuncinya mencegah pesan dobel.
     for (alert, service_id, name) in closed {
-        let at = zone.date_time(now)?;
-        let text = format!("[SELESAI] {name}\nPemantauan dijeda.\nWaktu: {at}");
-        outbox::queue_followup(&mut tx, alert, &format!("alert:{alert}:up"), &text, None).await?;
+        let text = format!("[SELESAI] {name}\n{reason}\nWaktu: {at}");
+        outbox::queue_followup(tx, alert, &format!("alert:{alert}:up"), &text, None).await?;
         publish(&mut *tx, &Event::ServiceAlerts { service_id }).await?;
     }
-    for (service_id, _) in paused {
+    for service_id in services {
+        let service_id = *service_id;
         publish(&mut *tx, &Event::Service { service_id }).await?;
     }
-    Ok(tx.commit().await?)
+    Ok(())
 }
 
 #[cfg(test)]

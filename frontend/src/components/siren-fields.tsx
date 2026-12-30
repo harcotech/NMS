@@ -4,7 +4,7 @@ import type { Siren, SirenTrigger } from '@/lib/api'
 const TRIGGERS: { value: SirenTrigger; label: string }[] = [
   { value: 'link_down', label: 'Jalur antar-switch putus' },
   { value: 'device_down', label: 'Perangkat mati' },
-  { value: 'service_down', label: 'Layanan mati (website, port, ping)' },
+  { value: 'service_down', label: 'Layanan mati (website, port, ping, Netwatch)' },
   { value: 'interface_down', label: 'Interface yang dipantau down' },
 ]
 

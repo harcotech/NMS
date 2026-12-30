@@ -240,3 +240,166 @@ async fn history_uptime_and_alerts_belong_to_one_service(db: PgPool) -> TestResu
     }
     Ok(())
 }
+
+/// Router dengan tiga Netwatch, seperti yang disimpan worker.
+async fn mikrotik(db: &PgPool, name: &str, host: &str) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO devices (name, hostname_or_ip, snmp_version, sys_object_id)
+         VALUES ($1, $2, 'v2c', '1.3.6.1.4.1.14988.1') RETURNING id",
+    )
+    .bind(name)
+    .bind(host)
+    .fetch_one(db)
+    .await?;
+    sqlx::query(
+        "INSERT INTO netwatch_probes (device_id, key, kind, host, status, copies)
+         VALUES ($1, 'Google DNS', 'icmp', '8.8.8.8', 'up', 1),
+                ($1, 'WhatsApp', 'tcp', '57.144.145.32', 'down', 1),
+                ($1, 'Ganda', 'icmp', '1.1.1.1', 'up', 2)",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(id)
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn netwatch_entries_are_chosen_by_admins(db: PgPool) -> TestResult {
+    let router = mikrotik(&db, "MikroTik Pusat", "10.0.0.1").await?;
+    let branch = mikrotik(&db, "MikroTik Cabang", "10.0.0.2").await?;
+    sqlx::query(
+        "INSERT INTO devices (name, hostname_or_ip, snmp_version, sys_object_id)
+         VALUES ('Switch', '10.0.0.3', 'v2c', '1.3.6.1.4.1.149880.1'),
+                ('MikroTik Kosong', '10.0.0.4', 'v2c', '1.3.6.1.4.1.14988.1')",
+    )
+    .execute(&db)
+    .await?;
+    let app = app(db.clone())?;
+    let admin = app.token("admin", Role::Admin).await?;
+    let viewer = app.token("viewer", Role::Viewer).await?;
+    for (method, path) in [("GET", "/netwatch"), ("POST", "/services/netwatch")] {
+        let body = (method == "POST").then(|| json!({"device_id": router, "keys": ["WhatsApp"]}));
+        let reply = app.call(method, path, &viewer, body).await?;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {path}");
+    }
+
+    let list = app.call("GET", "/netwatch", &admin, None).await?.json;
+    let found: Vec<(&str, usize)> = list
+        .as_array()
+        .ok_or("bukan daftar")?
+        .iter()
+        .map(|r| {
+            (
+                r["name"].as_str().unwrap_or_default(),
+                r["probes"].as_array().map_or(0, Vec::len),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("MikroTik Cabang", 3),
+            ("MikroTik Kosong", 0),
+            ("MikroTik Pusat", 3)
+        ]
+    );
+    let probe = &list[2]["probes"][0];
+    assert_eq!(
+        (&probe["key"], &probe["ambiguous"]),
+        (&json!("Ganda"), &json!(true))
+    );
+
+    let add = async |device: Uuid, keys: &[&str]| {
+        let body = json!({"device_id": device, "keys": keys});
+        app.call("POST", "/services/netwatch", &admin, Some(body))
+            .await
+    };
+    for (device, keys, field) in [
+        (Uuid::new_v4(), &["WhatsApp"][..], "device_id"),
+        (router, &[], "keys"),
+        (router, &["Ganda"], "keys"),
+        // Satu yang salah membatalkan semuanya.
+        (router, &["WhatsApp", "Tidak ada"], "keys"),
+    ] {
+        let reply = add(device, keys).await?;
+        assert_eq!(
+            reply.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{}",
+            reply.text
+        );
+        assert!(reply.json["error"]["fields"][field].is_string(), "{keys:?}");
+    }
+    let reply = add(router, &["Google DNS", "WhatsApp"]).await?;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.text);
+    assert_eq!(
+        add(router, &["WhatsApp"]).await?.status,
+        StatusCode::CONFLICT
+    );
+    // Nama yang sudah dipakai ditambah nama routernya.
+    assert_eq!(
+        add(branch, &["WhatsApp"]).await?.status,
+        StatusCode::CREATED
+    );
+
+    let items = app.call("GET", "/services", &admin, None).await?.json;
+    let names: Vec<&str> = items["items"]
+        .as_array()
+        .ok_or("bukan daftar")?
+        .iter()
+        .filter_map(|s| s["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["Google DNS", "WhatsApp", "WhatsApp (MikroTik Cabang)"]
+    );
+    let ping = &items["items"][0];
+    assert_eq!(
+        (
+            &ping["kind"],
+            &ping["device_name"],
+            &ping["probe_host"],
+            &ping["probe_kind"]
+        ),
+        (
+            &json!("netwatch"),
+            &json!("MikroTik Pusat"),
+            &json!("8.8.8.8"),
+            &json!("icmp")
+        )
+    );
+
+    let path = format!("/services/{}", ping["id"].as_str().unwrap_or_default());
+    let reply = app
+        .call("PATCH", &path, &admin, Some(json!({"target": "WhatsApp"})))
+        .await?;
+    assert!(reply.json["error"]["fields"]["target"].is_string());
+    let change = json!({"name": "Ping Google", "enabled": false});
+    let reply = app.call("PATCH", &path, &admin, Some(change)).await?;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json["name"], "Ping Google");
+    let mut body = website("Lewat pintu lain");
+    body["kind"] = json!("netwatch");
+    let reply = app.call("POST", "/services", &admin, Some(body)).await?;
+    assert!(reply.json["error"]["fields"]["kind"].is_string());
+
+    let id: Uuid = ping["id"].as_str().unwrap_or_default().parse()?;
+    sqlx::query(
+        "INSERT INTO service_checks (service_id, checked_at, ok, latency_ms, loss_percent)
+         VALUES ($1, now(), true, 20, 0), ($1, now(), true, 40, 30)",
+    )
+    .bind(id)
+    .execute(&db)
+    .await?;
+    let checks = app
+        .call("GET", &format!("{path}/checks"), &admin, None)
+        .await?;
+    let point = &checks.json["points"][0];
+    assert_eq!(
+        (&point["loss_percent"], &point["loss_percent_max"]),
+        (&json!(15.0), &json!(30.0)),
+        "{}",
+        checks.text
+    );
+    Ok(())
+}

@@ -374,7 +374,25 @@ export interface StatusCounts {
   disabled: number
 }
 
-export type ServiceKind = 'http' | 'tcp' | 'ping'
+export type ServiceKind = 'http' | 'tcp' | 'ping' | 'netwatch'
+export type ProbeKind = 'simple' | 'icmp' | 'tcp' | 'http' | 'https' | 'dns' | 'other'
+
+/** Netwatch yang terbaca di satu MikroTik. */
+export interface NetwatchProbe {
+  key: string
+  kind: ProbeKind
+  host: string
+  status: 'up' | 'down' | 'unknown'
+  /** Namanya dipakai beberapa Netwatch, jadi tidak bisa dipilih. */
+  ambiguous: boolean
+  service_id: string | null
+}
+
+export interface NetwatchRouter {
+  id: string
+  name: string
+  probes: NetwatchProbe[]
+}
 
 export interface Beat {
   at: string
@@ -382,7 +400,7 @@ export interface Beat {
   latency_ms: number | null
 }
 
-/** Website, port, atau alamat ping yang diperiksa dari server NMS. */
+/** Website, port, atau ping yang diperiksa dari server NMS, atau Netwatch yang diperiksa MikroTik. */
 export interface Service {
   id: string
   name: string
@@ -400,8 +418,15 @@ export interface Service {
   status_since: string | null
   last_checked_at: string | null
   last_latency_ms: number | null
+  /** Hanya dari Netwatch jenis icmp. */
+  last_loss_percent: number | null
   last_error: string | null
   cert_expires_at: string | null
+  /** Hanya untuk `netwatch`. */
+  device_id: string | null
+  device_name: string | null
+  probe_kind: ProbeKind | null
+  probe_host: string | null
   /** Persen pemeriksaan yang berhasil. */
   uptime_24h: number | null
   uptime_7d: number | null
@@ -414,6 +439,8 @@ export interface CheckPoint {
   at: string
   latency_ms: number | null
   latency_ms_max: number | null
+  loss_percent: number | null
+  loss_percent_max: number | null
   uptime_percent: number
   failures: number
 }

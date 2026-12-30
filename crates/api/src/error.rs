@@ -137,6 +137,7 @@ impl From<sqlx::Error> for ApiError {
             Some("pops_name_key") => Self::Conflict("nama POP sudah dipakai"),
             Some("pops_code_key") => Self::Conflict("kode POP sudah dipakai"),
             Some("services_name_key") => Self::Conflict("nama layanan sudah dipakai"),
+            Some("services_netwatch_key") => Self::Conflict("Netwatch ini sudah dipantau"),
             Some("notification_channels_name_key") => Self::Conflict("nama kanal sudah dipakai"),
             Some("vpn_peers_name_key") => Self::Conflict("nama site sudah dipakai"),
             Some("vpn_peers_public_key_key") => {

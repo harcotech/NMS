@@ -8,7 +8,7 @@ import { KIND } from '@/lib/services'
 
 const KINDS = (['http', 'tcp', 'ping'] as const).map((value) => ({ value, label: KIND[value] }))
 
-const TARGET: Record<ServiceKind, { label: string; placeholder: string }> = {
+const TARGET: Record<Exclude<ServiceKind, 'netwatch'>, { label: string; placeholder: string }> = {
   http: { label: 'Alamat (URL)', placeholder: 'https://contoh.id' },
   tcp: { label: 'Host atau alamat IP', placeholder: '10.0.0.1' },
   ping: { label: 'Host atau alamat IP', placeholder: '10.0.0.1' },
@@ -29,8 +29,11 @@ export function ServiceDialog({ service, onClose }: { service?: Service; onClose
   })
   const [ignoreTls, setIgnoreTls] = useState(service?.ignore_tls ?? false)
   const [enabled, setEnabled] = useState(service?.enabled ?? true)
+  // Cara memeriksanya diatur di MikroTik.
+  const remote = kind === 'netwatch'
   const save = useMutation({
     mutationFn: async () => {
+      if (service && remote) return api.patch(`/services/${service.id}`, { name: form.name.trim(), enabled })
       const web = kind === 'http'
       const body = {
         name: form.name.trim(),
@@ -44,7 +47,7 @@ export function ServiceDialog({ service, onClose }: { service?: Service; onClose
         retries: Number(form.retries),
         enabled,
       }
-      await (service
+      return (service
         ? api.patch(`/services/${service.id}`, body)
         : api.post('/services', { ...body, kind }))
     },
@@ -71,43 +74,53 @@ export function ServiceDialog({ service, onClose }: { service?: Service; onClose
   return (
     <FormDialog
       title={service ? `Ubah ${service.name}` : 'Tambah layanan'}
-      description="Layanan diperiksa berkala langsung dari server NMS."
+      description={
+        remote
+          ? 'Tujuan, interval, dan batasnya diatur di Netwatch MikroTik.'
+          : 'Layanan diperiksa berkala langsung dari server NMS.'
+      }
       save={save}
       onClose={onClose}
     >
-      <SelectField label="Jenis" value={kind} options={KINDS} disabled={Boolean(service)} onChange={setKind} />
+      {kind !== 'netwatch' && (
+        <SelectField label="Jenis" value={kind} options={KINDS} disabled={Boolean(service)} onChange={setKind} />
+      )}
       <TextField label="Nama" required maxLength={128} placeholder="Website utama" {...text('name')} />
-      <div className={kind === 'tcp' ? 'grid gap-4 sm:grid-cols-[1fr_7rem]' : undefined}>
-        <TextField required maxLength={2048} {...TARGET[kind]} {...text('target')} />
-        {kind === 'tcp' && <TextField label="Port" placeholder="443" {...count('port', 1, 65535)} />}
-      </div>
-      {kind === 'http' && (
+      {kind !== 'netwatch' && (
         <>
-          <TextField
-            label="Teks yang harus ada di halaman"
-            maxLength={255}
-            hint="Opsional. Huruf besar dan kecil dibedakan."
-            {...text('keyword')}
-          />
-          <TextField
-            label="Kode HTTP yang diharapkan"
-            type="number"
-            min={200}
-            max={599}
-            hint="Kosongkan untuk menerima 200 sampai 299."
-            {...text('expected_status')}
-          />
-          <Toggle label="Abaikan masalah sertifikat HTTPS" checked={ignoreTls} onChange={setIgnoreTls} />
+          <div className={kind === 'tcp' ? 'grid gap-4 sm:grid-cols-[1fr_7rem]' : undefined}>
+            <TextField required maxLength={2048} {...TARGET[kind]} {...text('target')} />
+            {kind === 'tcp' && <TextField label="Port" placeholder="443" {...count('port', 1, 65535)} />}
+          </div>
+          {kind === 'http' && (
+            <>
+              <TextField
+                label="Teks yang harus ada di halaman"
+                maxLength={255}
+                hint="Opsional. Huruf besar dan kecil dibedakan."
+                {...text('keyword')}
+              />
+              <TextField
+                label="Kode HTTP yang diharapkan"
+                type="number"
+                min={200}
+                max={599}
+                hint="Kosongkan untuk menerima 200 sampai 299."
+                {...text('expected_status')}
+              />
+              <Toggle label="Abaikan masalah sertifikat HTTPS" checked={ignoreTls} onChange={setIgnoreTls} />
+            </>
+          )}
+          <div className="grid items-start gap-4 sm:grid-cols-3">
+            <TextField label="Interval (detik)" {...count('interval_sec', 20, 86400)} />
+            <TextField label="Batas waktu (detik)" {...count('timeout_sec', 1, 60)} />
+            <TextField label="Cek ulang" {...count('retries', 0, 5)} />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Bila gagal, layanan dicek ulang sebanyak ini dengan jeda 3 detik sebelum dinyatakan down.
+          </p>
         </>
       )}
-      <div className="grid items-start gap-4 sm:grid-cols-3">
-        <TextField label="Interval (detik)" {...count('interval_sec', 20, 86400)} />
-        <TextField label="Batas waktu (detik)" {...count('timeout_sec', 1, 60)} />
-        <TextField label="Cek ulang" {...count('retries', 0, 5)} />
-      </div>
-      <p className="text-xs text-muted-foreground">
-        Bila gagal, layanan dicek ulang sebanyak ini dengan jeda 3 detik sebelum dinyatakan down.
-      </p>
       <Toggle label="Pantau layanan ini" checked={enabled} onChange={setEnabled} />
     </FormDialog>
   )

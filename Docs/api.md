@@ -55,9 +55,11 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `GET /reports/availability` | semua | `from`, `to`; ketersediaan dan jumlah gangguan tiap perangkat |
 | `GET /services` | semua kecuali teknisi | layanan yang dipantau, yang down lebih dulu; `search`, `limit`, `offset`. Lihat Layanan |
 | `POST /services` | admin | `{name, kind, target, port?, keyword?, expected_status?, ignore_tls?, interval_sec?, timeout_sec?, retries?, enabled?}` |
+| `GET /netwatch` | admin | MikroTik yang dipantau beserta Netwatch-nya: `[{id, name, probes: [{key, kind, host, status, ambiguous, service_id}]}]` |
+| `POST /services/netwatch` | admin | `{device_id, keys}`, 1–100 pilihan; `{ids}`. 409 bila sudah dipantau |
 | `GET /services/{id}` | semua kecuali teknisi | |
 | `PATCH, DELETE /services/{id}` | admin | `kind` tidak bisa diubah. `enabled: false` menjeda dan menutup alert-nya; menghapus ikut menghapus riwayatnya |
-| `GET /services/{id}/checks` | semua kecuali teknisi | `from`, `to`, `bucket`; `latency_ms`, `latency_ms_max`, `uptime_percent`, dan `failures` per bucket |
+| `GET /services/{id}/checks` | semua kecuali teknisi | `from`, `to`, `bucket`; `latency_ms`, `latency_ms_max`, `loss_percent`, `loss_percent_max`, `uptime_percent`, dan `failures` per bucket |
 | `GET /alerts` | semua | `status`, `severity`, `device_id`, `service_id`, `limit`, `offset`. Tiap alert milik satu perangkat (`device_id`) atau satu layanan (`service_id`); yang lain `null`. Keduanya `null` untuk alert server NMS sendiri: `disk_space` dan `backup` |
 | `POST /alerts/{id}/acknowledge` | operator | |
 | `POST /alerts/{id}/resolve` | operator | |
@@ -128,19 +130,24 @@ diketahui. Paling banyak 500 perubahan terbaru per jalur.
 
 ## Layanan
 
-Diperiksa worker dari server NMS, bukan dari browser.
+Diperiksa worker dari server NMS, bukan dari browser. `netwatch` diperiksa MikroTik, dan worker hanya membaca hasilnya.
 
 | `kind` | `target` | Dianggap up bila |
 | --- | --- | --- |
 | `http` | URL `http://` atau `https://`, tanpa username dan password | status 200–299, atau sama dengan `expected_status`; berisi `keyword` bila diisi; sertifikat HTTPS sah kecuali `ignore_tls` |
 | `tcp` | host atau IP, dengan `port` | koneksi terbuka |
 | `ping` | host atau IP | ada jawaban |
+| `netwatch` | `key` Netwatch di router `device_id` | MikroTik menyatakannya up |
 
 - `interval_sec` 20–86400 (bawaan 60), `timeout_sec` 1–60 (bawaan 10) dan tidak melebihi interval, `retries` 0–5 (bawaan 1).
   Layanan baru dinyatakan `down` setelah semua cek ulang, berjarak 3 detik, juga gagal.
 - Pengalihan diikuti paling banyak lima kali, kecuali `expected_status` berupa 3xx. `keyword` dicari di 1 MiB pertama.
 - Alamat loopback, link-local (169.254.x.x), multicast, dan broadcast ditolak, juga bila didapat dari DNS atau pengalihan.
   Alamat LAN dan VPN diizinkan.
+- `netwatch` dibuat lewat `POST /services/netwatch`, dan yang bisa diubah hanya `name` dan `enabled`. Dibaca lewat SNMP
+  (`MIKROTIK-MIB::mtxrNetwatchTable`, RouterOS 7.25 ke atas) tiap 10 detik. `key` adalah namanya, atau jenis dan alamatnya
+  bila tanpa nama; `ambiguous` bila dipakai beberapa Netwatch. `probe_kind` dan `probe_host` kosong bila sudah tidak ada di
+  router. `last_loss_percent` dan `loss_percent` hanya terisi untuk jenis `icmp`.
 - `status`: `unknown` sampai pemeriksaan pertama dan selama dijeda. `last_error` adalah sebab kegagalan terakhir.
 - `uptime_24h`, `uptime_7d`, dan `uptime_30d` adalah persen pemeriksaan yang berhasil, `null` bila belum ada. `recent`: 50
   pemeriksaan terakhir, yang paling lama lebih dulu.

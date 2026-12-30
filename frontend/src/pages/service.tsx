@@ -20,11 +20,15 @@ import { ago, duration, latency, number, stamp } from '@/lib/format'
 import { useNow } from '@/lib/now'
 import { BUCKET_MS } from '@/lib/series'
 import type { Look } from '@/lib/series-option'
-import { endpoint, KIND, outages, percent } from '@/lib/services'
+import { endpoint, KIND, loss, outages, percent } from '@/lib/services'
 import { useTimeRange } from '@/lib/time-range'
 
 const LOOK: Look = { names: { rx: 'Waktu respons' }, format: latency }
 const pick = (point: CheckPoint) => ({ rx: point.latency_ms, tx: null })
+const LOSS: Look = { names: { rx: 'Packet loss' }, format: loss }
+const pickLoss = (point: CheckPoint) => ({ rx: point.loss_percent, tx: null })
+/** Netwatch jenis `simple` dan `dns` hanya melaporkan berhasil atau gagal. */
+const timed = ({ probe_kind }: Service) => probe_kind === null || ['icmp', 'tcp', 'http', 'https'].includes(probe_kind)
 const failed = (series: Series<CheckPoint>) => outages(series.points, BUCKET_MS[series.bucket])
 
 export function ServicePage() {
@@ -63,8 +67,29 @@ export function ServicePage() {
                 { label: 'Uptime', value: (p) => percent(p.uptime_percent) },
                 { label: 'Gagal', value: (p) => number(p.failures) },
               ]}
-              empty="Grafik muncul setelah ada pemeriksaan yang berhasil."
+              empty={
+                timed(service)
+                  ? 'Grafik muncul setelah ada pemeriksaan yang berhasil.'
+                  : 'MikroTik tidak mengukur waktu respons untuk jenis pemeriksaan ini.'
+              }
             />
+            {service.probe_kind === 'icmp' && (
+              <SeriesCard<CheckPoint, Series<CheckPoint>>
+                title={`Packet loss ${service.name}`}
+                url={`/services/${service.id}/checks`}
+                queryKey={['services', service.id, 'checks']}
+                pollIntervalSec={service.interval_sec}
+                pick={pickLoss}
+                look={LOSS}
+                outages={failed}
+                time={time}
+                columns={[
+                  { label: 'Rata-rata', value: (p) => loss(p.loss_percent) },
+                  { label: 'Tertinggi', value: (p) => loss(p.loss_percent_max) },
+                ]}
+                empty="Grafik muncul setelah ada hasil dari MikroTik."
+              />
+            )}
             <Incidents id={service.id} />
           </>
         )}
@@ -147,9 +172,13 @@ function Overview({ service }: { service: Service }) {
         <dl className="grid gap-4 border-t pt-4 text-sm sm:grid-cols-3">
           <Detail label={KIND[service.kind]}>{endpoint(service)}</Detail>
           <Detail label="Pemeriksaan">
-            Tiap {service.interval_sec} detik, terakhir {ago(service.last_checked_at)}
+            {service.kind === 'netwatch' ? `Oleh ${service.device_name}` : `Tiap ${service.interval_sec} detik`}, terakhir{' '}
+            {ago(service.last_checked_at)}
           </Detail>
           <Detail label="Status sejak">{stamp(service.status_since)}</Detail>
+          {service.last_loss_percent != null && (
+            <Detail label="Packet loss terakhir">{loss(service.last_loss_percent)}</Detail>
+          )}
         </dl>
       </CardContent>
     </Card>
