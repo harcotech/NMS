@@ -4,7 +4,7 @@ mod common;
 
 use std::time::Duration;
 
-use async_snmp::Value;
+use async_snmp::{Value, oid};
 use common::{AnyResult, Mib, agent, device, poller};
 use nms_worker::poll::{DeviceState, Poller, Target};
 use nms_worker::rules::Rules;
@@ -607,5 +607,196 @@ async fn total_traffic_counts_only_fresh_samples(db: PgPool) -> AnyResult<()> {
     assert_eq!(total, (3000, 20));
     let event = tokio::time::timeout(Duration::from_secs(5), listener.recv()).await??;
     assert_eq!(event.payload(), r#"{"type":"traffic"}"#);
+    Ok(())
+}
+
+/// RouterOS dengan dua inti, RAM 1 GB, dan tiga sensor.
+fn router(cpu: i32, used_mb: i32, celsius: i32) -> Mib {
+    let mib = Mib::switch();
+    set_health(&mib, cpu, used_mb, celsius);
+    mib.set(
+        &[1, 2, 0],
+        Value::ObjectIdentifier(oid!(1, 3, 6, 1, 4, 1, 14988, 1)),
+    );
+    mib
+}
+
+fn set_health(mib: &Mib, cpu: i32, used_mb: i32, celsius: i32) {
+    for core in 1..=2 {
+        mib.set(&[25, 3, 3, 1, 2, core], Value::Integer(cpu));
+    }
+    let ram = oid!(1, 3, 6, 1, 2, 1, 25, 2, 1, 2);
+    let storage = [
+        (2, Value::ObjectIdentifier(ram)),
+        (3, Value::OctetString("main memory".into())),
+        (4, Value::Integer(1024)),
+        (5, Value::Integer(1024 * 1024)),
+        (6, Value::Integer(used_mb * 1024)),
+    ];
+    for (column, value) in storage {
+        mib.set(&[25, 2, 3, 1, column, 65_536], value);
+    }
+    for (index, name, value) in [
+        (14, "board-temperature1", 38),
+        (17, "cpu-temperature", celsius),
+        (50, "sfp-temperature", 99),
+    ] {
+        let gauge = |column| [4, 1, 14988, 1, 1, 3, 100, 1, column, index];
+        mib.put(&gauge(2), Value::OctetString(name.into()));
+        mib.put(&gauge(3), Value::Integer(value));
+        mib.put(&gauge(4), Value::Integer(1));
+    }
+}
+
+type Health = (Option<f32>, Option<f32>, Option<f32>);
+
+async fn health(db: &PgPool) -> AnyResult<(Health, Health)> {
+    let device = sqlx::query_as("SELECT cpu_percent, memory_percent, temperature_c FROM devices")
+        .fetch_one(db)
+        .await?;
+    let sample = sqlx::query_as(
+        "SELECT cpu_percent, memory_percent, temperature_c FROM device_metrics
+         ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(db)
+    .await?;
+    Ok((device, sample))
+}
+
+/// Seolah-olah semua sampel yang ada diambil sekian detik lebih awal.
+async fn age(db: &PgPool, seconds: i32) -> AnyResult<()> {
+    sqlx::query(
+        "UPDATE device_metrics SET collected_at = collected_at - make_interval(secs => $1)",
+    )
+    .bind(f64::from(seconds))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn stores_cpu_memory_and_temperature(db: PgPool) -> AnyResult<()> {
+    let mib = router(30, 256, 51);
+    let agent = agent(&mib, 0)?;
+    let mut f = Fixture::new(&db, agent.port).await?;
+    f.poll().await?;
+    let normal = (Some(30.0), Some(25.0), Some(51.0));
+    assert_eq!(health(&db).await?, (normal, normal));
+    assert!(f.alerts().await?.is_empty());
+
+    // Tidak menjawab: sampelnya kosong, bukan nol, dan nilai terakhir di perangkat tetap ada.
+    drop(agent);
+    f.poll().await?;
+    assert_eq!(health(&db).await?, (normal, (None, None, None)));
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_switch_without_those_tables_reports_nothing(db: PgPool) -> AnyResult<()> {
+    let agent = agent(&Mib::switch(), 0)?;
+    let mut f = Fixture::new(&db, agent.port).await?;
+    f.poll().await?;
+    let nothing = (None, None, None);
+    assert_eq!(health(&db).await?, (nothing, nothing));
+    assert_eq!(f.status().await?, "up");
+    assert!(f.alerts().await?.is_empty());
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn high_memory_and_temperature_alert_at_once_but_cpu_needs_five_minutes(
+    db: PgPool,
+) -> AnyResult<()> {
+    let mib = router(97, 972, 84);
+    let agent = agent(&mib, 0)?;
+    let mut f = Fixture::new(&db, agent.port).await?;
+    f.poll().await?;
+    let open = |rule| pair(rule, "open");
+    let two = vec![open("high_memory"), open("high_temperature")];
+    assert_eq!(f.alerts().await?, two);
+    // Lonjakan CPU sesaat tidak dikabarkan, begitu juga dua polling berturut-turut.
+    age(&db, 60).await?;
+    f.poll().await?;
+    assert_eq!(f.alerts().await?, two);
+    for _ in 0..3 {
+        age(&db, 60).await?;
+        f.poll().await?;
+    }
+    let messages: Vec<(String, String)> =
+        sqlx::query_as("SELECT severity, message FROM alerts ORDER BY rule_type")
+            .fetch_all(&db)
+            .await?;
+    let expected = [
+        "CPU sw tinggi: 97% rata-rata 5 menit (batas 90%)",
+        "RAM sw tinggi: 95% (batas 90%)",
+        "Suhu sw tinggi: 84 °C di cpu-temperature (batas 80 °C)",
+    ];
+    assert_eq!(messages, expected.map(|text| pair("critical", text)));
+
+    // Tidak menjawab: gangguannya belum tentu selesai.
+    drop(agent);
+    f.poll().await?;
+    let count = |status: &'static str| {
+        let db = db.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM alerts WHERE status = $1")
+                .bind(status)
+                .fetch_one(&db)
+                .await
+        }
+    };
+    assert_eq!(count("open").await?, 3);
+
+    // Sedikit di bawah batas belum dianggap selesai; jauh di bawahnya baru selesai.
+    set_health(&mib, 97, 870, 78);
+    let agent = common::agent(&mib, 0)?;
+    sqlx::query("UPDATE devices SET snmp_port = $1")
+        .bind(i32::from(agent.port))
+        .execute(&db)
+        .await?;
+    f.poll().await?;
+    assert_eq!(count("open").await?, 3);
+    set_health(&mib, 5, 300, 50);
+    f.poll().await?;
+    assert_eq!(count("resolved").await?, 2);
+    // CPU mengikuti rata-ratanya, jadi menyusul setelah sampel lamanya lewat.
+    age(&db, 600).await?;
+    for _ in 0..5 {
+        f.poll().await?;
+        age(&db, 60).await?;
+    }
+    f.poll().await?;
+    assert_eq!(count("resolved").await?, 3);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn limits_can_be_set_or_turned_off_per_device(db: PgPool) -> AnyResult<()> {
+    let agent = agent(&router(10, 700, 84), 0)?;
+    let mut f = Fixture::new(&db, agent.port).await?;
+    sqlx::query(
+        "INSERT INTO alert_rules (device_id, rule_type, severity, threshold, enabled) VALUES
+             ($1, 'high_memory', 'warning', 60, true),
+             ($1, 'high_temperature', 'critical', 80, false)",
+    )
+    .bind(f.id)
+    .execute(&db)
+    .await?;
+    f.poll().await?;
+    assert_eq!(f.alerts().await?, [pair("high_memory", "open")]);
+    let limits: Vec<Option<f64>> = sqlx::query_scalar(
+        "SELECT device_limit($1, rule) FROM unnest(ARRAY['high_cpu', 'high_memory', 'high_temperature']) rule",
+    )
+    .bind(f.id)
+    .fetch_all(&db)
+    .await?;
+    assert_eq!(limits, [Some(90.0), Some(60.0), None]);
+
+    // Dimatikan: alert yang sudah ada ditutup.
+    sqlx::query("UPDATE alert_rules SET enabled = false WHERE rule_type = 'high_memory'")
+        .execute(&db)
+        .await?;
+    f.poll().await?;
+    assert_eq!(f.alerts().await?, [pair("high_memory", "resolved")]);
     Ok(())
 }

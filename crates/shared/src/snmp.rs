@@ -1,8 +1,10 @@
 //! Satu-satunya pintu ke library SNMP. Kode lain tidak boleh memakai `async_snmp` langsung.
 
+pub mod health;
 pub mod netwatch;
 pub mod optics;
 pub mod probe;
+mod table;
 pub mod trap;
 
 use std::collections::BTreeMap;

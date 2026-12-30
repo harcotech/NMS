@@ -11,6 +11,7 @@ use validator::Validate;
 
 use crate::AppState;
 use crate::auth::{CurrentUser, Operator};
+use crate::device_health::Health;
 use crate::error::{ApiError, ApiResult};
 use crate::extract::{ApiJson, ApiPath, ApiQuery, default_limit};
 use crate::optics::optical_status;
@@ -152,6 +153,8 @@ pub struct BoardDevice {
     last_seen_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339::option")]
     maintenance_until: Option<OffsetDateTime>,
+    #[sqlx(flatten)]
+    health: Health,
 }
 
 /// Perangkat aktif tanpa alamat maupun pengaturan SNMP, yang bermasalah lebih dulu.
@@ -163,8 +166,12 @@ pub async fn board_devices(
         sqlx::query_as(
             "SELECT d.id, d.name, p.name AS pop_name, d.status, d.last_seen_at,
                     CASE WHEN d.maintenance_until > now() THEN d.maintenance_until END
-                        AS maintenance_until
+                        AS maintenance_until,
+                    h.reports_load, h.reports_temperature,
+                    h.cpu_percent, h.memory_percent, h.temperature_c,
+                    h.cpu_limit, h.memory_limit, h.temperature_limit
              FROM devices d LEFT JOIN pops p ON p.id = d.pop_id
+                  LEFT JOIN device_health h ON h.device_id = d.id
              WHERE d.enabled
              ORDER BY array_position(ARRAY['down', 'unknown', 'up'], d.status), lower(d.name), d.id",
         )
@@ -604,6 +611,12 @@ pub struct DevicePoint {
     availability_percent: f64,
     rtt_ms: Option<f64>,
     rtt_ms_max: Option<f64>,
+    cpu_percent: Option<f64>,
+    cpu_percent_max: Option<f64>,
+    memory_percent: Option<f64>,
+    memory_percent_max: Option<f64>,
+    temperature_c: Option<f64>,
+    temperature_c_max: Option<f64>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -695,7 +708,13 @@ pub async fn device_metrics(
         "SELECT date_bin(make_interval(secs => $4), collected_at, 'epoch') AS at,
                 100.0::float8 * count(*) FILTER (WHERE is_reachable) / count(*)
                     AS availability_percent,
-                avg(rtt_ms)::float8 AS rtt_ms, max(rtt_ms)::float8 AS rtt_ms_max
+                avg(rtt_ms)::float8 AS rtt_ms, max(rtt_ms)::float8 AS rtt_ms_max,
+                avg(cpu_percent)::float8 AS cpu_percent,
+                max(cpu_percent)::float8 AS cpu_percent_max,
+                avg(memory_percent)::float8 AS memory_percent,
+                max(memory_percent)::float8 AS memory_percent_max,
+                avg(temperature_c)::float8 AS temperature_c,
+                max(temperature_c)::float8 AS temperature_c_max
          FROM device_metrics
          WHERE device_id = $1 AND collected_at >= $2 AND collected_at < $3
          GROUP BY 1 ORDER BY 1",

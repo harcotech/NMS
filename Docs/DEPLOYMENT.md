@@ -37,9 +37,8 @@ Domainnya `nms.harco.web.id`; untuk domain lain: `sudo NMS_DOMAIN=nms.contoh.id 
 `ghcr.io/harcotech/nms`, dengan tag `COMMIT-NAMA`. Server memeriksa tiap 5 menit dan baru menawarkan versi yang rakitannya sudah
 selesai; **Periksa sekarang** mempercepatnya. Selama belum selesai, halaman Pembaruan menulis versi mana yang masih dirakit.
 
-- **Sekali saja, setelah rakitan pertama selesai:** jadikan paketnya publik di GitHub, di **Packages** > **nms** > **Package
-  settings** > **Change visibility**. Tanpa itu server tidak bisa mengunduhnya. Isinya sama dengan kode di repo ini, tanpa
-  rahasia, dan paket yang sudah publik tidak bisa dijadikan privat lagi.
+- Server mengunduh tanpa login, jadi paketnya harus publik. Paket ini langsung publik sejak rakitan pertama; bila dibuat ulang
+  dan ternyata privat, ubah di **Packages** > **nms** > **Package settings** > **Change visibility**.
 - Bila rakitan tidak ada setelah 60 menit (gagal, atau paketnya belum publik), versinya tetap ditawarkan dan server merakit
   sendiri, 30 menit atau lebih. Sebab kegagalannya ada di tab **Actions** di GitHub.
 - Tiap Senin 02:00 WIB versi terbaru dirakit ulang dengan perbaikan keamanan image dasar. GitHub mematikan jadwal ini bila
@@ -225,6 +224,19 @@ diperiksa oleh router: MikroTik mengeceknya dengan Netwatch, lalu NMS membaca ha
 - Alert jalur berada di tingkat `critical`, jadi ikut terkirim ke WhatsApp.
 - SFP dibaca tiap 5 menit. Batas redaman kosong sampai diatur per port lewat menu Redaman, tombol **Atur batas**.
   Pakai angka sensitivitas dari datasheet SFP.
+
+### CPU, RAM, dan suhu perangkat
+
+- Dibaca di setiap polling lewat SNMP yang sama, tanpa pengaturan tambahan di perangkat. MikroTik dan Cisco memakai tabelnya
+  sendiri; perangkat lain memakai HOST-RESOURCES-MIB dan ENTITY-SENSOR-MIB (suhunya dibaca tiap 5 menit).
+- Bagian yang tidak dilaporkan perangkat tidak tampil. Router virtual (CHR) dan sebagian RouterBOARD kecil tidak punya sensor
+  suhu.
+- Batas bawaan: CPU dan RAM 90%, suhu 80 °C, semuanya kritis. Ubah atau kosongkan per perangkat di halaman perangkat, tombol
+  **Atur batas**.
+- CPU dinilai dari rata-rata 5 menit supaya lonjakan sesaat tidak dikabarkan. Alert selesai setelah nilainya di bawah 90% dari
+  batasnya.
+- Suhu yang dipakai adalah sensor terpanas di luar modul SFP.
+- Perangkat yang tidak menjawab tabel ini dicoba lagi 5 menit kemudian; status dan trafiknya tetap dibaca di setiap polling.
 
 ### VPN ke jaringan switch
 

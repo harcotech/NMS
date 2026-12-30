@@ -35,7 +35,24 @@ const DATA: Record<string, unknown> = {
     top_interfaces: [],
   },
   '/dashboard/devices': [
-    { id: 'd1', name: 'sw-pamah', pop_name: 'POP Pamah', status: 'up', last_seen_at: null, maintenance_until: null },
+    {
+      id: 'd1',
+      name: 'sw-pamah',
+      pop_name: 'POP Pamah',
+      status: 'up',
+      last_seen_at: null,
+      maintenance_until: null,
+      health: {
+        reports_load: true,
+        reports_temperature: true,
+        cpu_percent: 12,
+        memory_percent: 40,
+        temperature_c: 78,
+        cpu_limit: 90,
+        memory_limit: 90,
+        temperature_limit: 80,
+      },
+    },
   ],
   '/links': {
     items: [

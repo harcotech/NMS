@@ -59,6 +59,7 @@ async fn technicians_only_reach_the_dashboard(db: PgPool) -> TestResult {
         ("PATCH", device.clone()),
         ("DELETE", device.clone()),
         ("GET", format!("{device}/metrics")),
+        ("PATCH", format!("{device}/health")),
         ("POST", format!("{device}/maintenance")),
         ("POST", format!("{device}/test-snmp")),
         ("PATCH", format!("/interfaces/{port}")),

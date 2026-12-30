@@ -1,6 +1,7 @@
 //! Status ketersediaan perangkat dan aturan alert.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -9,10 +10,15 @@ pub const DEVICE_DOWN: &str = "device_down";
 pub const INTERFACE_DOWN: &str = "interface_down";
 pub const HIGH_UTILIZATION: &str = "high_utilization";
 pub const INTERFACE_ERRORS: &str = "interface_errors";
+pub const HIGH_CPU: &str = "high_cpu";
+pub const HIGH_MEMORY: &str = "high_memory";
+pub const HIGH_TEMPERATURE: &str = "high_temperature";
 
 /// Alert baru selesai setelah nilainya turun di bawah 90% ambang, supaya tidak bolak-balik.
 const CLEAR_RATIO: f64 = 0.9;
 const DEFAULT_FAILURES: i32 = 3;
+/// CPU dinilai dari rata-ratanya, supaya lonjakan sesaat, mis. saat backup atau speedtest, tidak dikabarkan.
+const CPU_WINDOW: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Rule {
@@ -87,6 +93,17 @@ pub fn level(value: Option<f64>, threshold: Option<f64>) -> Verdict {
     }
 }
 
+/// Rentang rata-rata CPU untuk satu interval polling: sedikitnya dua sampel.
+pub fn cpu_window(interval: Duration) -> Duration {
+    CPU_WINDOW.max(interval * 2)
+}
+
+/// `oldest` adalah umur sampel tertua di dalam `window`. Rata-rata dari sampel yang baru mencakup sebagian kecil
+/// rentangnya, mis. tepat setelah perangkat ditambahkan, belum boleh memicu alert.
+pub fn covers(window: Duration, interval: Duration, oldest: Duration) -> bool {
+    oldest + interval * 3 / 2 >= window
+}
+
 /// Hanya link yang tadinya `up` yang memicu alert, jadi port kosong tidak berisik.
 pub fn link(previous: Option<i16>, admin: Option<i16>, oper: Option<i16>) -> Verdict {
     const UP: i16 = 1;
@@ -156,6 +173,27 @@ mod tests {
         assert_eq!(at(Some(71.0)), Verdict::Clear);
         assert_eq!(at(None), Verdict::Keep);
         assert_eq!(level(Some(99.0), None), Verdict::Clear);
+    }
+
+    #[test]
+    fn cpu_needs_samples_over_the_whole_window() {
+        let seconds = Duration::from_secs;
+        assert_eq!(cpu_window(seconds(60)), seconds(300));
+        assert_eq!(cpu_window(seconds(600)), seconds(1200));
+        let enough = |interval, oldest| {
+            covers(
+                cpu_window(seconds(interval)),
+                seconds(interval),
+                seconds(oldest),
+            )
+        };
+        assert!(!enough(60, 0));
+        assert!(!enough(60, 180));
+        assert!(enough(60, 238));
+        assert!(!enough(10, 200));
+        assert!(enough(10, 290));
+        assert!(!enough(600, 0));
+        assert!(enough(600, 595));
     }
 
     #[test]

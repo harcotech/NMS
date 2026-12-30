@@ -17,6 +17,7 @@ use validator::{Validate, ValidationError};
 use crate::AppState;
 use crate::auth::{Admin, CurrentUser, Operator};
 use crate::credentials::CredentialsInput;
+use crate::device_health::Health;
 use crate::error::{ApiError, ApiResult};
 use crate::extract::{ApiJson, ApiPath, ApiQuery, default_limit, nullable};
 use crate::limit::Key;
@@ -62,6 +63,8 @@ pub struct Device {
     #[serde(with = "time::serde::rfc3339")]
     updated_at: OffsetDateTime,
     #[sqlx(flatten)]
+    health: Health,
+    #[sqlx(flatten)]
     snmp: SnmpSummary,
 }
 
@@ -93,13 +96,17 @@ macro_rules! select_device {
                     d.pop_id, p.name AS pop_name,
                     CASE WHEN d.maintenance_until > now() THEN d.maintenance_until END
                         AS maintenance_until,
+                    h.reports_load, h.reports_temperature,
+                    h.cpu_percent, h.memory_percent, h.temperature_c,
+                    h.cpu_limit, h.memory_limit, h.temperature_limit,
                     d.snmp_version, c.v3_username, c.v3_security_level, c.v3_auth_protocol,
                     c.v3_priv_protocol,
                     c.community_enc IS NOT NULL AS has_community,
                     c.v3_auth_key_enc IS NOT NULL AS has_auth_password,
                     c.v3_priv_key_enc IS NOT NULL AS has_priv_password
              FROM devices d LEFT JOIN device_snmp_credentials c ON c.device_id = d.id
-                  LEFT JOIN pops p ON p.id = d.pop_id ",
+                  LEFT JOIN pops p ON p.id = d.pop_id
+                  LEFT JOIN device_health h ON h.device_id = d.id ",
             $tail
         )
     };

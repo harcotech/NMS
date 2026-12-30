@@ -13,6 +13,17 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.6.0',
+    date: '30 Des 2026',
+    title: 'CPU, RAM, dan suhu perangkat',
+    features: [
+      'CPU, RAM, dan suhu tampil di halaman perangkat, lengkap dengan grafiknya.',
+      'Alert ke grup saat CPU rata-rata 5 menit atau RAM mencapai 90%, atau suhu mencapai 80 °C.',
+      'Batasnya bisa diubah atau dimatikan per perangkat lewat tombol Atur batas.',
+      'Dashboard menampilkan perangkat yang paling dekat ke batasnya, dan teknisi juga bisa melihat angkanya.',
+    ],
+  },
+  {
     version: 'v1.5.0',
     date: '30 Des 2026',
     title: 'Pembaruan lebih cepat',

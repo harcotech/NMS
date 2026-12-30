@@ -3,6 +3,7 @@ import { Cable, ChevronDown, CircleCheck, LogOut, Network, Wifi, WifiOff, Zap } 
 import { type ReactNode, useState } from 'react'
 
 import { Brand, ThemeToggle } from '@/components/brand'
+import { HealthFigures } from '@/components/health-figures'
 import { EmptyState, InlineError, QueryView } from '@/components/states'
 import { DeviceBadge, LinkBadge, MaintenanceBadge, OpticalBadge, PathBadge, SeverityBadge } from '@/components/status'
 import { Button } from '@/components/ui/button'
@@ -213,6 +214,7 @@ function Devices() {
   const [open, setOpen] = useState<string>()
   const query = useQuery({
     queryKey: ['devices', 'board'],
+    refetchInterval: 30_000,
     queryFn: async () => (await api.get<BoardDevice[]>('/dashboard/devices')).data,
   })
   return (
@@ -238,6 +240,7 @@ function Devices() {
                         <span className="text-xs text-muted-foreground">
                           {device.pop_name ?? 'Tanpa POP'}, terlihat {ago(device.last_seen_at)}
                         </span>
+                        <HealthFigures health={device.health} />
                       </span>
                       <span className="ml-auto flex flex-wrap items-center gap-2">
                         {device.maintenance_until && <MaintenanceBadge until={device.maintenance_until} />}

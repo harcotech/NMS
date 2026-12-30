@@ -612,3 +612,97 @@ async fn total_traffic_is_averaged_per_bucket(db: PgPool) -> TestResult {
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     Ok(())
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn device_health_and_its_limits(db: PgPool) -> TestResult {
+    let app = app(db.clone())?;
+    let (device, _) = seed(&db).await?;
+    let viewer = app.token("viewer", Role::Viewer).await?;
+    let operator = app.token("operator", Role::Operator).await?;
+    let path = format!("/devices/{device}");
+    let limits = format!("{path}/health");
+
+    // Belum pernah dibaca: kosong, dengan batas umum.
+    let reply = app.call("GET", &path, &viewer, None).await?;
+    let nothing = |reported: bool| {
+        json!({"reports_load": reported, "reports_temperature": reported,
+               "cpu_percent": null, "memory_percent": null, "temperature_c": null,
+               "cpu_limit": 90.0, "memory_limit": 90.0, "temperature_limit": 80.0})
+    };
+    assert_eq!(reply.json["health"], nothing(false));
+
+    sqlx::query(
+        "UPDATE devices SET status = 'up', last_seen_at = now(), health_at = now(),
+                cpu_percent = 12.5, memory_percent = 40, temperature_c = 51",
+    )
+    .execute(&db)
+    .await?;
+    sqlx::query("UPDATE device_metrics SET cpu_percent = 10 + 20 * (rtt_ms::int % 2)")
+        .execute(&db)
+        .await?;
+    let board = app.call("GET", "/dashboard/devices", &viewer, None).await?;
+    let list = app.call("GET", "/devices", &viewer, None).await?;
+    for health in [&board.json[0]["health"], &list.json["items"][0]["health"]] {
+        assert_eq!(health["cpu_percent"], 12.5);
+        assert_eq!(health["memory_percent"], 40.0);
+        assert_eq!(health["temperature_c"], 51.0);
+    }
+    let reply = app
+        .call("GET", &format!("{path}/metrics"), &viewer, None)
+        .await?;
+    let point = &points(&reply.json)[0];
+    assert_eq!(point["cpu_percent"], 20.0);
+    assert_eq!(point["cpu_percent_max"], 30.0);
+    assert_eq!(point["temperature_c"], Value::Null);
+
+    // Berhenti melaporkan, lalu mati: nilai lamanya tidak ditampilkan.
+    for change in [
+        "UPDATE devices SET health_at = now() - interval '16 minutes'",
+        "UPDATE devices SET health_at = now(), status = 'down'",
+    ] {
+        sqlx::query(change).execute(&db).await?;
+        let reply = app.call("GET", &path, &viewer, None).await?;
+        assert_eq!(reply.json["health"], nothing(true), "{change}");
+    }
+
+    let change = json!({"cpu_limit": 70, "temperature_limit": null});
+    let reply = app
+        .call("PATCH", &limits, &viewer, Some(change.clone()))
+        .await?;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    let reply = app.call("PATCH", &limits, &operator, Some(change)).await?;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let health = &reply.json["health"];
+    assert_eq!(health["cpu_limit"], 70.0);
+    assert_eq!(health["memory_limit"], 90.0);
+    assert_eq!(health["temperature_limit"], Value::Null);
+    // Dinyalakan lagi, dan yang tidak dikirim tidak berubah.
+    let back = json!({"temperature_limit": 65.5});
+    let reply = app.call("PATCH", &limits, &operator, Some(back)).await?;
+    assert_eq!(reply.json["health"]["temperature_limit"], 65.5);
+    assert_eq!(reply.json["health"]["cpu_limit"], 70.0);
+    let stored: Vec<(String, String, bool)> = sqlx::query_as(
+        "SELECT rule_type, severity, enabled FROM alert_rules
+         WHERE device_id IS NOT NULL ORDER BY rule_type",
+    )
+    .fetch_all(&db)
+    .await?;
+    let rule = |name: &str| (name.to_owned(), "critical".to_owned(), true);
+    assert_eq!(stored, [rule("high_cpu"), rule("high_temperature")]);
+
+    for (body, field) in [
+        (json!({"cpu_limit": 0}), "cpu_limit"),
+        (json!({"memory_limit": 101}), "memory_limit"),
+        (json!({"temperature_limit": 10}), "temperature_limit"),
+    ] {
+        let reply = app.call("PATCH", &limits, &operator, Some(body)).await?;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(reply.text.contains(field), "{}", reply.text);
+    }
+    let missing = format!("/devices/{}/health", Uuid::nil());
+    let reply = app
+        .call("PATCH", &missing, &operator, Some(json!({})))
+        .await?;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    Ok(())
+}

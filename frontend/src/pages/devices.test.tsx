@@ -31,6 +31,16 @@ const device: Device = {
   last_seen_at: null,
   created_at: '2026-12-25T00:00:00Z',
   updated_at: '2026-12-25T00:00:00Z',
+  health: {
+    reports_load: true,
+    reports_temperature: true,
+    cpu_percent: 12,
+    memory_percent: 40,
+    temperature_c: 78,
+    cpu_limit: 90,
+    memory_limit: 90,
+    temperature_limit: 80,
+  },
   snmp: { version: 'v2c' } as Device['snmp'],
 }
 

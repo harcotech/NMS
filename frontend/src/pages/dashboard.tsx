@@ -17,6 +17,7 @@ import { Link } from 'react-router'
 
 import { LinkBoard, PopStatus, SystemStatus, Ticker } from '@/components/noc'
 import { DeviceDialog } from '@/components/device-dialog'
+import { HealthPanel } from '@/components/health-panel'
 import { LinkTimeline } from '@/components/link-timeline'
 import { OpticsGauges } from '@/components/optics-gauges'
 import { EmptyState, QueryView } from '@/components/states'
@@ -66,6 +67,7 @@ export function DashboardPage() {
                 <LinkTimeline />
                 <TotalTraffic />
                 <OpticsGauges />
+                <HealthPanel />
                 <div className="grid items-start gap-5 lg:grid-cols-3">
                   <PopStatus pops={data.pops} />
                   <SystemStatus data={data} />

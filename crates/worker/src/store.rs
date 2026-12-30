@@ -1,10 +1,11 @@
 //! Simpan hasil polling dan perbarui alert dalam satu transaksi.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nms_shared::AppError;
 use nms_shared::events::{Event, publish};
+use nms_shared::snmp::health::Health;
 use nms_shared::snmp::optics::Optics;
 use nms_shared::snmp::{InterfaceSample, NOT_PRESENT};
 use nms_shared::timezone::AppTimezone;
@@ -71,6 +72,11 @@ pub async fn save(
         .map(|r| r.system.clone())
         .unwrap_or_default();
     let uptime = system.uptime_cs.map(i64::from);
+    let health = reading.as_ref().and_then(|r| r.health.clone());
+    let (cpu, memory, celsius) = health.as_ref().map_or((None, None, None), |h| {
+        let heat = h.temperature.as_ref().map(|t| t.celsius);
+        (h.cpu_percent, h.memory_percent, heat)
+    });
     sqlx::query(
         "UPDATE devices SET status = $2, consecutive_failures = $3, last_polled_at = $4,
              last_seen_at = CASE WHEN $5 THEN $4 ELSE last_seen_at END,
@@ -79,7 +85,11 @@ pub async fn save(
              sys_uptime_cs = CASE WHEN $5 THEN $8 ELSE sys_uptime_cs END,
              sys_name = CASE WHEN $5 THEN $9 ELSE sys_name END,
              sys_location = CASE WHEN $5 THEN $10 ELSE sys_location END,
-             sys_contact = CASE WHEN $5 THEN $11 ELSE sys_contact END
+             sys_contact = CASE WHEN $5 THEN $11 ELSE sys_contact END,
+             cpu_percent = CASE WHEN $12 THEN $13 ELSE cpu_percent END,
+             memory_percent = CASE WHEN $12 THEN $14 ELSE memory_percent END,
+             temperature_c = CASE WHEN $12 THEN $15 ELSE temperature_c END,
+             health_at = CASE WHEN $12 THEN $4 ELSE health_at END
          WHERE id = $1",
     )
     .bind(target.id)
@@ -93,21 +103,32 @@ pub async fn save(
     .bind(system.name)
     .bind(system.location)
     .bind(system.contact)
+    .bind(health.is_some())
+    .bind(cpu)
+    .bind(memory)
+    .bind(celsius)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "INSERT INTO device_metrics (device_id, collected_at, is_reachable, rtt_ms, sys_uptime_cs)
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO device_metrics (device_id, collected_at, is_reachable, rtt_ms, sys_uptime_cs,
+                                     cpu_percent, memory_percent, temperature_c)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(target.id)
     .bind(started)
     .bind(reading.is_some())
     .bind(reading.as_ref().map(|r| r.rtt.as_secs_f32() * 1000.0))
     .bind(uptime)
+    .bind(cpu)
+    .bind(memory)
+    .bind(celsius)
     .execute(&mut *tx)
     .await?;
 
     let mut alerts_changed = device_alert(&mut tx, target, rules, &old_status, status).await?;
+    if let Some(health) = &health {
+        alerts_changed |= health_alerts(&mut tx, target, rules, health, started).await?;
+    }
     let mut previous = None;
     if let Some(Reading {
         at,
@@ -192,6 +213,102 @@ async fn device_alert(
         }
         _ => Ok(false),
     }
+}
+
+/// Alert CPU, RAM, dan suhu. Nilai yang tidak dilaporkan perangkat tidak mengubah alert yang ada.
+async fn health_alerts(
+    tx: &mut PgConnection,
+    target: &Target,
+    rules: &Rules,
+    health: &Health,
+    started: OffsetDateTime,
+) -> Result<bool, AppError> {
+    let name = &target.name;
+    let interval = Duration::from_secs(target.poll_interval_sec.unsigned_abs().into());
+    let window = rules::cpu_window(interval);
+    let cpu = match health.cpu_percent {
+        Some(_) => average_cpu(tx, target.id, started, interval, window).await?,
+        None => None,
+    };
+    let memory = health.memory_percent.map(f64::from);
+    let heat = health.temperature.as_ref();
+    let celsius = heat.map(|h| f64::from(h.celsius));
+    let sensor = heat
+        .and_then(|h| h.sensor.as_ref())
+        .map_or_else(String::new, |sensor| format!(" di {sensor}"));
+    let minutes = window.as_secs() / 60;
+    // Aturan, nama di kunci alert, nilai, awal pesan, keterangan nilainya, dan satuannya.
+    let checks = [
+        (
+            rules::HIGH_CPU,
+            "cpu",
+            cpu,
+            "CPU",
+            format!(" rata-rata {minutes} menit"),
+            "%",
+        ),
+        (
+            rules::HIGH_MEMORY,
+            "memory",
+            memory,
+            "RAM",
+            String::new(),
+            "%",
+        ),
+        (
+            rules::HIGH_TEMPERATURE,
+            "temperature",
+            celsius,
+            "Suhu",
+            sensor,
+            " °C",
+        ),
+    ];
+    let mut raised = Vec::new();
+    let mut changed = false;
+    for (kind, short, value, label, detail, unit) in checks {
+        let key = format!("device:{}:{short}", target.id);
+        let rule = rules.get(target.id, kind);
+        let limit = rule.and_then(|r| r.threshold);
+        match (rules::level(value, limit), rule, value, limit) {
+            (Verdict::Raise, Some(rule), Some(value), Some(limit)) => raised.push(NewAlert {
+                interface_id: None,
+                rule: kind,
+                severity: rule.severity.clone(),
+                message: format!(
+                    "{label} {name} tinggi: {value:.0}{unit}{detail} (batas {limit}{unit})"
+                ),
+                key,
+            }),
+            (Verdict::Clear, ..) => changed |= resolve(tx, &key).await?,
+            _ => {}
+        }
+    }
+    Ok(raise(tx, target.id, raised).await? || changed)
+}
+
+/// `None` bila sampelnya belum mencakup seluruh rentang.
+async fn average_cpu(
+    tx: &mut PgConnection,
+    device: Uuid,
+    now: OffsetDateTime,
+    interval: Duration,
+    window: Duration,
+) -> Result<Option<f64>, sqlx::Error> {
+    let (average, oldest): (Option<f64>, Option<OffsetDateTime>) = sqlx::query_as(
+        "SELECT avg(cpu_percent), min(collected_at) FROM device_metrics
+         WHERE device_id = $1 AND collected_at > $2 AND collected_at <= $3
+           AND cpu_percent IS NOT NULL",
+    )
+    .bind(device)
+    .bind(now - window)
+    .bind(now)
+    .fetch_one(tx)
+    .await?;
+    let covered = oldest
+        .and_then(|oldest| Duration::try_from(now - oldest).ok())
+        .is_some_and(|age| rules::covers(window, interval, age));
+    Ok(average.filter(|_| covered))
 }
 
 /// Alert yang kondisinya masih berlangsung tidak dibuat dua kali (indeks unik `dedup_key`).

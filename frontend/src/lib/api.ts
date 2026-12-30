@@ -84,7 +84,35 @@ export interface Device {
   last_seen_at: string | null
   created_at: string
   updated_at: string
+  health: DeviceHealth
   snmp: SnmpSummary
+}
+
+/** Nilai `null` berarti tidak ada pembacaan terbaru. Batas `null` berarti tidak diperiksa. */
+export interface DeviceHealth {
+  /** Pernah melaporkan CPU atau RAM. */
+  reports_load: boolean
+  reports_temperature: boolean
+  cpu_percent: number | null
+  memory_percent: number | null
+  /** Sensor terpanas di luar modul SFP. */
+  temperature_c: number | null
+  cpu_limit: number | null
+  memory_limit: number | null
+  temperature_limit: number | null
+}
+
+export interface DevicePoint {
+  at: string
+  availability_percent: number
+  rtt_ms: number | null
+  rtt_ms_max: number | null
+  cpu_percent: number | null
+  cpu_percent_max: number | null
+  memory_percent: number | null
+  memory_percent_max: number | null
+  temperature_c: number | null
+  temperature_c_max: number | null
 }
 
 export interface DeviceInput {
@@ -179,7 +207,6 @@ export interface Interface {
 
 export type OpticalStatus = 'ok' | 'warning' | 'critical' | 'unknown'
 
-/** Nilai `null` berarti tidak dilaporkan perangkat. */
 /** Tanpa alamat dan pengaturan SNMP, karena juga dibaca teknisi. */
 export interface BoardDevice {
   id: string
@@ -188,8 +215,10 @@ export interface BoardDevice {
   status: DeviceStatus
   last_seen_at: string | null
   maintenance_until: string | null
+  health: DeviceHealth
 }
 
+/** Nilai `null` berarti tidak dilaporkan perangkat. */
 export interface OpticsSnapshot {
   status: OpticalStatus
   sfp_vendor: string | null

@@ -1,11 +1,9 @@
 //! `MIKROTIK-MIB::mtxrNetwatchTable`: hasil Netwatch di router MikroTik. Ada sejak RouterOS 7.25.
 
-use std::collections::BTreeMap;
-use std::slice;
+use async_snmp::{Value, oid};
 
-use async_snmp::{Oid, Value, VarBind, oid};
-
-use super::{MAX_REPETITIONS, MAX_ROWS, Session, SnmpError, clean_text, unsigned};
+use super::table::Row;
+use super::{Session, SnmpError, clean_text, unsigned};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -97,63 +95,13 @@ impl Netwatch {
     }
 }
 
-type Row = BTreeMap<u32, Value>;
-
 impl Session {
     /// Semua Netwatch di router. Kosong bila belum ada, atau RouterOS-nya di bawah 7.25.
     pub async fn netwatch(&self) -> Result<Vec<Netwatch>, SnmpError> {
-        // Dibaca sekaligus, bukan per kolom: isinya sedikit, dan status dengan angkanya jadi dari saat yang sama.
-        // `bulk_walk` tidak bisa dipakai: tabel ini ada di ujung MIB, dan OID pada endOfMibView dari RouterOS
-        // 7.25.3 ditolak pustakanya.
-        let mut table = Table::default();
-        let mut cursor = Some(entry());
-        while let Some(oid) = cursor {
-            let response = self
-                .client
-                .get_bulk(slice::from_ref(&oid), 0, MAX_REPETITIONS)
-                .await?;
-            cursor = table.take(oid, response.varbinds)?;
-        }
-        Ok(table.rows.values().filter_map(read).collect())
-    }
-}
-
-fn entry() -> Oid {
-    oid!(1, 3, 6, 1, 4, 1, 14988, 1, 1, 26, 1, 1)
-}
-
-#[derive(Default)]
-struct Table {
-    rows: BTreeMap<u32, Row>,
-    cells: usize,
-}
-
-impl Table {
-    /// Simpan satu jawaban. Hasilnya OID untuk permintaan berikutnya, atau `None` bila tabelnya sudah habis.
-    fn take(&mut self, mut last: Oid, cells: Vec<VarBind>) -> Result<Option<Oid>, SnmpError> {
-        let entry = entry();
-        if cells.is_empty() {
-            return Err(SnmpError::Protocol("jawaban Netwatch kosong".into()));
-        }
-        for cell in cells {
-            let Some([column, index]) = cell.oid.as_ref().strip_prefix(entry.as_ref()) else {
-                return Ok(None);
-            };
-            if matches!(cell.value, Value::EndOfMibView) {
-                return Ok(None);
-            }
-            // Tanpa ini, router yang mengulang jawabannya membuat pembacaan tidak pernah selesai.
-            if cell.oid <= last || self.cells == MAX_ROWS {
-                return Err(SnmpError::Protocol("urutan jawaban Netwatch salah".into()));
-            }
-            self.cells += 1;
-            self.rows
-                .entry(*index)
-                .or_default()
-                .insert(*column, cell.value);
-            last = cell.oid;
-        }
-        Ok(Some(last))
+        let rows = self
+            .rows(oid!(1, 3, 6, 1, 4, 1, 14988, 1, 1, 26, 1, 1))
+            .await?;
+        Ok(rows.values().filter_map(read).collect())
     }
 }
 
@@ -228,31 +176,6 @@ mod tests {
             row.insert(*column, Value::Gauge32(*value));
         }
         row
-    }
-
-    #[test]
-    fn the_table_ends_where_routeros_says_so() -> Result<(), SnmpError> {
-        let cell = |column, index, value| VarBind::new(entry().child(column).child(index), value);
-        let status = |index| cell(5, index, Value::Integer(2));
-        let mut table = Table::default();
-        let next = table.take(entry(), vec![status(1), status(4)])?;
-        assert_eq!(next, Some(entry().child(5).child(4)));
-        // Ujung MIB: OID-nya bukan OID terakhir, seperti jawaban RouterOS.
-        let end = cell(5, 1, Value::EndOfMibView);
-        let more = vec![status(7), end.clone(), end];
-        assert_eq!(table.take(entry().child(5).child(4), more)?, None);
-        assert_eq!(table.rows.keys().copied().collect::<Vec<_>>(), [1, 4, 7]);
-
-        // Tabel sesudahnya, dan RouterOS lama yang tidak punya tabel ini.
-        let other = VarBind::new(oid!(1, 3, 6, 1, 6, 3), Value::Integer(1));
-        assert_eq!(Table::default().take(entry(), vec![other])?, None);
-        let end = VarBind::new(entry(), Value::EndOfMibView);
-        assert_eq!(Table::default().take(entry(), vec![end])?, None);
-
-        let again = Table::default().take(entry().child(5).child(4), vec![status(4)]);
-        assert!(again.is_err());
-        assert!(Table::default().take(entry(), Vec::new()).is_err());
-        Ok(())
     }
 
     #[test]

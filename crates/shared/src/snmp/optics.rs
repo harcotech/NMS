@@ -1,4 +1,5 @@
-//! Pembacaan SFP (DOM/DDM). Tiap vendor punya tabel sendiri, jadi dipilih lewat `sysObjectID`.
+//! Pembacaan SFP (DOM/DDM), beserta suhu perangkat yang ada di tabel sensor yang sama. Tiap vendor punya tabel
+//! sendiri, jadi dipilih lewat `sysObjectID`.
 //!
 //! Nilai yang tidak dilaporkan perangkat selalu `None`, tidak pernah nol.
 
@@ -6,6 +7,7 @@ use std::collections::BTreeMap;
 
 use async_snmp::{Oid, Value, oid};
 
+use super::health::{Heat, is_module};
 use super::{InterfaceSample, Session, SnmpError, clean_text};
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -36,20 +38,31 @@ impl Optics {
     }
 }
 
+/// Isi tabel sensor.
+#[derive(Debug, Default, PartialEq)]
+pub struct Sensors {
+    pub optics: Vec<Optics>,
+    /// Sensor terpanas yang bukan milik port. `None` juga untuk MikroTik, yang dibaca di `health`.
+    pub heat: Option<Heat>,
+}
+
 /// Satu kolom tabel: indeks baris ke nilainya.
 type Column = BTreeMap<Vec<u32>, Value>;
 
 trait OpticsAdapter: Send + Sync {
     /// Kolom yang harus dibaca; hasilnya diberikan ke `read` dengan urutan yang sama.
     fn columns(&self) -> Vec<Oid>;
-    fn read(&self, columns: &[Column], ports: &[InterfaceSample]) -> Vec<Optics>;
+    fn read(&self, columns: &[Column], ports: &[InterfaceSample]) -> Sensors;
+}
+
+/// Nomor perusahaan di IANA: 14988 MikroTik, 9 Cisco.
+pub(super) fn vendor(sys_object_id: Option<&str>) -> Option<&str> {
+    let rest = sys_object_id?.strip_prefix("1.3.6.1.4.1.")?;
+    rest.split('.').next()
 }
 
 fn adapter(sys_object_id: Option<&str>) -> Box<dyn OpticsAdapter> {
-    let vendor = sys_object_id
-        .and_then(|id| id.strip_prefix("1.3.6.1.4.1."))
-        .and_then(|rest| rest.split('.').next());
-    match vendor {
+    match vendor(sys_object_id) {
         Some("14988") => Box::new(MikroTik),
         Some("9") => Box::new(EntitySensor { cisco: true }),
         _ => Box::new(EntitySensor { cisco: false }),
@@ -57,12 +70,12 @@ fn adapter(sys_object_id: Option<&str>) -> Box<dyn OpticsAdapter> {
 }
 
 impl Session {
-    /// Kosong bila perangkat tidak punya SFP atau tidak melaporkannya.
-    pub async fn optics(
+    /// Kosong bila perangkat tidak punya sensor atau tidak melaporkannya.
+    pub async fn sensors(
         &self,
         sys_object_id: Option<&str>,
         ports: &[InterfaceSample],
-    ) -> Result<Vec<Optics>, SnmpError> {
+    ) -> Result<Sensors, SnmpError> {
         let adapter = adapter(sys_object_id);
         let mut columns = Vec::new();
         for root in adapter.columns() {
@@ -80,7 +93,7 @@ impl Session {
                 .collect();
             // Kolom pertama menentukan ada tidaknya sensor; sisanya bisa sangat besar.
             if columns.is_empty() && column.is_empty() {
-                return Ok(Vec::new());
+                return Ok(Sensors::default());
             }
             columns.push(column);
         }
@@ -88,7 +101,7 @@ impl Session {
     }
 }
 
-fn number(value: Option<&Value>) -> Option<f64> {
+pub(super) fn number(value: Option<&Value>) -> Option<f64> {
     match value? {
         Value::Integer(v) => Some((*v).into()),
         Value::Gauge32(v) | Value::Counter32(v) => Some((*v).into()),
@@ -96,7 +109,7 @@ fn number(value: Option<&Value>) -> Option<f64> {
     }
 }
 
-fn label(value: Option<&Value>) -> Option<String> {
+pub(super) fn label(value: Option<&Value>) -> Option<String> {
     let text = clean_text(value?.as_bytes()?).trim().to_owned();
     (!text.is_empty()).then_some(text)
 }
@@ -113,7 +126,7 @@ impl OpticsAdapter for MikroTik {
             .collect()
     }
 
-    fn read(&self, columns: &[Column], ports: &[InterfaceSample]) -> Vec<Optics> {
+    fn read(&self, columns: &[Column], ports: &[InterfaceSample]) -> Sensors {
         let [
             names,
             wave,
@@ -126,9 +139,9 @@ impl OpticsAdapter for MikroTik {
             serial,
         ] = columns
         else {
-            return Vec::new();
+            return Sensors::default();
         };
-        names
+        let optics = names
             .iter()
             .filter_map(|(row, name)| {
                 // Tabel ini punya indeks sendiri, jadi port dicocokkan lewat nama.
@@ -157,7 +170,8 @@ impl OpticsAdapter for MikroTik {
             })
             // Baris tanpa modul sama sekali.
             .filter(|o| o.is_supported() || o.vendor.is_some() || o.serial.is_some())
-            .collect()
+            .collect();
+        Sensors { optics, heat: None }
     }
 }
 
@@ -191,7 +205,7 @@ impl OpticsAdapter for EntitySensor {
         columns
     }
 
-    fn read(&self, columns: &[Column], ports: &[InterfaceSample]) -> Vec<Optics> {
+    fn read(&self, columns: &[Column], ports: &[InterfaceSample]) -> Sensors {
         let [
             kinds,
             scales,
@@ -208,7 +222,7 @@ impl OpticsAdapter for EntitySensor {
             aliases,
         ] = columns
         else {
-            return Vec::new();
+            return Sensors::default();
         };
         let aliases: BTreeMap<u32, i32> = aliases
             .iter()
@@ -232,6 +246,7 @@ impl OpticsAdapter for EntitySensor {
             .take(MAX_DEPTH)
         };
         let mut found: BTreeMap<i32, Optics> = BTreeMap::new();
+        let mut chassis = Vec::new();
         for (row, kind) in kinds {
             let ([entity], Some(kind)) = (row.as_slice(), number(Some(kind))) else {
                 continue;
@@ -244,17 +259,20 @@ impl OpticsAdapter for EntitySensor {
                 .iter()
                 .find_map(|c| label(c.get(row)))
                 .unwrap_or_default();
-            let Some(index) = port_in(&title, ports)
-                .or_else(|| ancestors(*entity).find_map(|e| aliases.get(&e).copied()))
-            else {
-                continue;
-            };
             let Some(value) = number(values.get(row)) else {
                 continue;
             };
             // Skala 9 berarti satuan, 8 mili, 7 mikro.
             let scale = (number(scales.get(row)).unwrap_or(9.0) - 9.0) * 3.0;
             let value = value * 10f64.powf(scale - number(precisions.get(row)).unwrap_or(0.0));
+            let Some(index) = port_in(&title, ports)
+                .or_else(|| ancestors(*entity).find_map(|e| aliases.get(&e).copied()))
+            else {
+                if kind as i32 == CELSIUS && !is_module(&title) {
+                    chassis.extend(Heat::new(value, Some(title)));
+                }
+                continue;
+            };
             let title = title.to_lowercase();
             let receive = title.contains("receive") || words(&title).any(|w| w == "rx");
             let transmit = title.contains("transmit") || words(&title).any(|w| w == "tx");
@@ -297,7 +315,10 @@ impl OpticsAdapter for EntitySensor {
         }
         // Sensor suhu atau tegangan saja bisa milik port tembaga, bukan SFP.
         found.retain(|_, o| o.rx_power_dbm.is_some() || o.tx_power_dbm.is_some());
-        found.into_values().collect()
+        Sensors {
+            optics: found.into_values().collect(),
+            heat: Heat::hottest(chassis.into_iter()),
+        }
     }
 }
 
@@ -374,7 +395,7 @@ mod tests {
             column(&[(1, text("OEM")), (2, text("OEM"))]),
             column(&[(1, text("SN1"))]),
         ];
-        let found = MikroTik.read(&columns, &ports);
+        let found = MikroTik.read(&columns, &ports).optics;
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].if_index, 8);
         near(found[0].rx_power_dbm, -12.4);
@@ -416,7 +437,7 @@ mod tests {
         let ports = [port(3, "Te1/10"), port(2, "Te1/1")];
         let adapter = EntitySensor { cisco: true };
         let mut columns = sensors(CISCO_DBM, 9, 1, -157);
-        let found = adapter.read(&columns, &ports);
+        let found = adapter.read(&columns, &ports).optics;
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].if_index, 2);
         near(found[0].rx_power_dbm, -15.7);
@@ -426,7 +447,7 @@ mod tests {
 
         // Sensor RX rusak: kosong, sedangkan TX tetap ada.
         columns[4] = ints(&[(1, 2), (2, 1), (3, 1)]);
-        let found = adapter.read(&columns, &ports);
+        let found = adapter.read(&columns, &ports).optics;
         assert_eq!(found[0].rx_power_dbm, None);
         near(found[0].tx_power_dbm, -15.7);
     }
@@ -442,13 +463,34 @@ mod tests {
             Value::ObjectIdentifier(oid!(1, 3, 6, 1, 2, 1, 2, 2, 1, 1, 4)),
         )]
         .into();
-        let found = adapter.read(&columns, &[port(4, "xe-0/0/1")]);
+        let found = adapter.read(&columns, &[port(4, "xe-0/0/1")]).optics;
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].if_index, 4);
         near(found[0].rx_power_dbm, -10.0);
 
         // Induk yang melingkar tidak menggantung, dan tanpa port tidak ada hasil.
         columns[6] = ints(&[(1, 2), (2, 1), (3, 3)]);
-        assert!(adapter.read(&columns, &[]).is_empty());
+        assert!(adapter.read(&columns, &[]).optics.is_empty());
+    }
+
+    #[test]
+    fn chassis_sensors_are_the_ones_without_a_port() {
+        let mut columns = sensors(CELSIUS, 9, 0, 47);
+        columns[8] = column(&[
+            (1, text("CPU Temperature")),
+            (2, text("Transceiver Temperature")),
+            (3, text("Te1/1 Module Temperature Sensor")),
+        ]);
+        columns[3] = ints(&[(1, 47), (2, 70), (3, 655)]);
+        let read = |columns: &[Column]| {
+            let sensors = EntitySensor { cisco: false }.read(columns, &[port(2, "Te1/1")]);
+            assert!(sensors.optics.is_empty());
+            sensors.heat.map(|h| (h.celsius, h.sensor))
+        };
+        // Yang dua lagi milik modul SFP.
+        let cpu = Some("CPU Temperature".to_owned());
+        assert_eq!(read(&columns), Some((47.0, cpu)));
+        columns[4] = ints(&[(1, 3), (2, 1), (3, 1)]);
+        assert_eq!(read(&columns), None);
     }
 }

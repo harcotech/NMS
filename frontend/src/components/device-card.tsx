@@ -2,11 +2,13 @@ import { ArrowRight, MapPin, Network } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 
+import { HealthFigures } from '@/components/health-figures'
 import { DeviceBadge, MaintenanceBadge } from '@/components/status'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import type { Device } from '@/lib/api'
 import { address, ago, uptime } from '@/lib/format'
+import { readings } from '@/lib/health'
 
 function accent(device: Device): string {
   if (!device.enabled) return 'border-l-muted-foreground/40'
@@ -52,6 +54,11 @@ export function DeviceCard({ device }: { device: Device }) {
         <Fact label="Uptime">{uptime(device.sys_uptime_cs)}</Fact>
         <Fact label="Terakhir terlihat">{ago(device.last_seen_at)}</Fact>
       </dl>
+      {readings(device.health).length > 0 && (
+        <div className="border-t px-4 py-2.5">
+          <HealthFigures health={device.health} />
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2 border-t bg-muted/50 px-4 py-2.5 text-xs">
         <span className="text-muted-foreground">Polling tiap {device.poll_interval_sec} detik</span>
         <Link

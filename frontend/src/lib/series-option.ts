@@ -26,6 +26,8 @@ export interface Limit {
   color: string
   /** Arsir daerah di bawah batas ini. */
   shade?: boolean
+  /** Label di awal garis, supaya tidak bertumpuk dengan label batas yang berdekatan. */
+  start?: boolean
 }
 
 export interface Look {
@@ -34,6 +36,8 @@ export interface Look {
   format: (value: number | null) => string
   /** Untuk nilai seperti dBm, yang tidak dimulai dari nol. */
   floating?: boolean
+  /** Ujung atas sumbu, mis. 100 untuk persen. */
+  max?: number
 }
 
 export const TRAFFIC_LOOK: Look = { names: { rx: 'Masuk (RX)', tx: 'Keluar (TX)' }, format: bps }
@@ -80,7 +84,7 @@ export function seriesOption({
   /** RX ke atas dan TX ke bawah garis nol. Hanya untuk nilai yang tidak pernah negatif. */
   mirror?: boolean
 }): ChartOption {
-  const [low, high] = look.floating ? bounds(points, limits) : [mirror ? undefined : 0, undefined]
+  const [low, high] = look.floating ? bounds(points, limits) : [mirror ? undefined : 0, look.max]
   const format = mirror ? (value: number | null) => look.format(value == null ? null : Math.abs(value)) : look.format
   const line = (key: 'rx' | 'tx'): LineSeriesOption => {
     const color = palette[key]
@@ -128,13 +132,13 @@ export function seriesOption({
   rx.markLine = {
     silent: true,
     symbol: 'none',
-    data: limits.map(({ value, label, color, shade }) => ({
+    data: limits.map(({ value, label, color, shade, start = shade }) => ({
       yAxis: value,
       lineStyle: { color, type: 'dashed', width: 1.5 },
       label: {
         formatter: label,
         // Di sisi berlawanan, supaya kedua label tidak bertumpuk bila batasnya berdekatan.
-        position: shade ? 'insideStartTop' : 'insideEndTop',
+        position: start ? 'insideStartTop' : 'insideEndTop',
         color: palette.text,
         textBorderColor: palette.surface,
         textBorderWidth: 3,

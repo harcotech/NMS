@@ -28,6 +28,7 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `PATCH /devices/{id}` | operator | `hostname_or_ip`, `snmp_port`, dan `snmp` khusus admin |
 | `DELETE /devices/{id}` | admin | riwayat metrik dan alert ikut terhapus |
 | `POST /devices/{id}/test-snmp` | operator | selalu 200; hasilnya di `success` dan `error` |
+| `PATCH /devices/{id}/health` | operator | batas alert: `{cpu_limit?, memory_limit?, temperature_limit?}`, `null` mematikan |
 | `POST /devices/{id}/maintenance` | operator | `{duration_minutes}`, 1 sampai 10080 |
 | `DELETE /devices/{id}/maintenance` | operator | mengakhiri maintenance |
 | `GET /pops` | semua | `search`, `limit`, `offset` |
@@ -41,7 +42,7 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `POST, DELETE /links/{id}/maintenance` | operator | sama seperti maintenance perangkat |
 | `GET /links/{id}/events` | semua | riwayat status jalur, terbaru dulu; `limit`, `cursor` |
 | `GET /devices/{id}/interfaces` | semua | `limit`, `offset`, `include_inactive`; baris `notPresent` yang sudah digantikan interface bernama sama, atau sesi MikroTik penggantinya (`<l2tp-NAMA-1>`), tidak disertakan dan jumlahnya ada di `hidden`, kecuali port milik jalur; memuat sampel terakhir, `is_sfp`, dan redaman di `optics` |
-| `GET /devices/{id}/metrics` | semua | ketersediaan dan waktu respons |
+| `GET /devices/{id}/metrics` | semua | ketersediaan, waktu respons, CPU, RAM, dan suhu |
 | `PATCH /interfaces/{id}` | operator | `{is_monitored}` |
 | `GET /interfaces/{id}/metrics` | semua | trafik, error, discard |
 | `GET /interfaces/{id}/optics` | semua | keadaan SFP terakhir di `snapshot`, dan tren redaman |
@@ -49,7 +50,7 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `GET /optics` | semua | semua port ber-SFP yang dipantau di perangkat aktif, yang bermasalah lebih dulu; `status`, `pop_id`, `search`, `limit`, `offset` |
 | `GET /logs` | semua | log semua perangkat, lihat Log |
 | `GET /dashboard/summary` | semua | lihat Ringkasan dashboard |
-| `GET /dashboard/devices` | semua | perangkat aktif: nama, POP, dan status, tanpa alamat atau SNMP |
+| `GET /dashboard/devices` | semua | perangkat aktif: nama, POP, status, dan `health`, tanpa alamat atau SNMP |
 | `GET /dashboard/traffic` | semua | jumlah trafik semua interface yang dipantau, lihat Metrik |
 | `GET /dashboard/link-history` | semua | perubahan status semua jalur aktif dalam 24 jam terakhir |
 | `GET /reports/availability` | semua | `from`, `to`; ketersediaan dan jumlah gangguan tiap perangkat |
@@ -112,6 +113,17 @@ diketahui. Paling banyak 500 perubahan terbaru per jalur.
 - Saat pindah halaman, kirim juga `from` dan `to` dari jawaban pertama.
 - Pencarian yang melewati 5 detik dihentikan dan dijawab 422 di field `from`.
 - `device_id` bernilai `null` bila pengirimnya belum terdaftar. `received_at` waktu NMS; `source_timestamp` jam perangkat.
+
+## CPU, RAM, dan suhu
+
+- `health` di jawaban perangkat berisi `cpu_percent`, `memory_percent`, `temperature_c` (sensor terpanas di luar modul SFP),
+  dan batas alert-nya: `cpu_limit`, `memory_limit`, `temperature_limit`.
+- `reports_load` dan `reports_temperature`: perangkat pernah melaporkan CPU atau RAM, dan suhu.
+- Nilai `null` berarti tidak dilaporkan, perangkat tidak Up, atau pembacaan terakhirnya sudah lewat 15 menit (atau 3 kali
+  interval polling, mana yang lebih lama).
+- Batas CPU dan RAM 1 sampai 100 persen, suhu 20 sampai 125 °C. Batas `null` berarti tidak diperiksa.
+- Alert CPU memakai rata-rata 5 menit (paling sedikit 2 kali interval polling); RAM dan suhu langsung. Alert selesai setelah
+  nilainya di bawah 90% dari batas. Batas baru berlaku di polling berikutnya.
 
 ## Redaman SFP
 

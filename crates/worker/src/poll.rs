@@ -4,6 +4,7 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 
 use nms_shared::crypto::SecretCipher;
+use nms_shared::snmp::health::{Health, Heat};
 use nms_shared::snmp::optics::Optics;
 use nms_shared::snmp::{InterfaceSample, Policy, Session, SnmpError, SystemInfo};
 use nms_shared::timezone::AppTimezone;
@@ -24,6 +25,9 @@ const INTERFACES_DEADLINE: Duration = Duration::from_secs(60);
 /// Redaman berubah pelan, dan tabel sensornya bisa besar.
 const OPTICS_EVERY: Duration = Duration::from_secs(300);
 const OPTICS_SLACK: Duration = Duration::from_secs(30);
+const HEALTH_DEADLINE: Duration = Duration::from_secs(10);
+/// Perangkat yang tidak menjawab tabel CPU dan RAM tidak ditanya di setiap polling, supaya jatah waktunya tidak habis.
+const HEALTH_RETRY: Duration = Duration::from_secs(300);
 
 #[derive(Clone)]
 pub struct Poller {
@@ -97,6 +101,9 @@ pub struct DeviceState {
     session: Option<Session>,
     pub previous: Option<Previous>,
     optics_due: Option<Instant>,
+    /// Dari tabel sensor yang sama dengan redaman, jadi umurnya paling lama `OPTICS_EVERY`.
+    heat: Option<Heat>,
+    health_retry: Option<Instant>,
 }
 
 pub struct Reading {
@@ -109,6 +116,8 @@ pub struct Reading {
     pub status_at: OffsetDateTime,
     /// `None`: belum waktunya dibaca, atau gagal.
     pub optics: Option<Vec<Optics>>,
+    /// `None`: gagal dibaca.
+    pub health: Option<Health>,
 }
 
 impl Poller {
@@ -177,6 +186,16 @@ impl Poller {
         let interfaces = bounded(target.id, "tabel interface", limit, session.interfaces())
             .await
             .ok();
+        let object_id = system.object_id.as_deref();
+        let mut health = None;
+        if state.health_retry.is_none_or(|retry| retry <= at) {
+            let limit = HEALTH_DEADLINE.min(left(90));
+            let work = session.health(object_id);
+            health = bounded(target.id, "CPU, RAM, dan suhu", limit, work)
+                .await
+                .ok();
+            state.health_retry = health.is_none().then(|| at + HEALTH_RETRY);
+        }
         let mut optics = None;
         if let Some(ports) = &interfaces
             // Tanpa kelonggaran, selisih sepersekian detik menundanya satu interval penuh.
@@ -186,8 +205,18 @@ impl Poller {
         {
             state.optics_due = Some(at + OPTICS_EVERY);
             let limit = INTERFACES_DEADLINE.min(left(95));
-            let work = session.optics(system.object_id.as_deref(), ports);
-            optics = bounded(target.id, "data SFP", limit, work).await.ok();
+            let work = session.sensors(object_id, ports);
+            // Gagal dibaca: suhu lama tidak dipakai lagi.
+            state.heat = None;
+            if let Ok(sensors) = bounded(target.id, "data SFP", limit, work).await {
+                state.heat = sensors.heat;
+                optics = Some(sensors.optics);
+            }
+        }
+        if let Some(health) = &mut health
+            && health.temperature.is_none()
+        {
+            health.temperature.clone_from(&state.heat);
         }
         state.session = Some(session);
         Ok(Ok(Reading {
@@ -197,6 +226,7 @@ impl Poller {
             interfaces,
             status_at,
             optics,
+            health,
         }))
     }
 }

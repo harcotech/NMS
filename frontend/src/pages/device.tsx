@@ -8,6 +8,7 @@ import { DeviceDialog } from '@/components/device-dialog'
 import { Pagination } from '@/components/fields'
 import { EmptyState, InlineError, QueryView } from '@/components/states'
 import { BAD, DeviceBadge, GOOD, LinkBadge, MaintenanceBadge, OpticalBadge } from '@/components/status'
+import { HealthCards } from '@/components/health-card'
 import { MaintenanceButton } from '@/components/maintenance'
 import { OpticsCard } from '@/components/optics-card'
 import { TimeBar } from '@/components/time-bar'
@@ -26,7 +27,7 @@ import {
 import { api, type Device, type InterfaceList, type SnmpTestResult } from '@/lib/api'
 import { usePermissions } from '@/lib/auth'
 import { ago, bps, dbm, number, stamp, uptime } from '@/lib/format'
-import { useTimeRange } from '@/lib/time-range'
+import { type TimeControl, useTimeRange } from '@/lib/time-range'
 
 const LIMIT = 50
 const COUNTER = 'Total counter di perangkat, RX dan TX, sejak terakhir direset. Bukan kejadian baru.'
@@ -50,7 +51,7 @@ export function DevicePage() {
           <>
             <Header device={device} />
             <Details device={device} />
-            <Interfaces key={device.id} device={device} />
+            <Measurements key={device.id} device={device} />
           </>
         )}
       </QueryView>
@@ -169,13 +170,24 @@ function Details({ device }: { device: Device }) {
   )
 }
 
-function Interfaces({ device }: { device: Device }) {
+/** Semua grafik di halaman ini memakai rentang waktu yang sama. */
+function Measurements({ device }: { device: Device }) {
+  const time = useTimeRange()
+  return (
+    <>
+      {device.last_seen_at && <TimeBar time={time} />}
+      <HealthCards device={device} time={time} />
+      <Interfaces device={device} time={time} />
+    </>
+  )
+}
+
+function Interfaces({ device, time }: { device: Device; time: TimeControl }) {
   const { operate } = usePermissions()
   const client = useQueryClient()
   const [offset, setOffset] = useState(0)
   const [selected, setSelected] = useState<string>()
   const [inactive, setInactive] = useState(false)
-  const time = useTimeRange()
   const query = useQuery({
     queryKey: ['device', device.id, 'interfaces', offset, inactive],
     placeholderData: keepPreviousData,
@@ -195,7 +207,6 @@ function Interfaces({ device }: { device: Device }) {
         const current = items.find((i) => i.id === selected) ?? items.find((i) => i.oper_status === 1) ?? items[0]
         return (
           <>
-            {current && <TimeBar time={time} />}
             {current && (
               <TrafficChart iface={current} pollIntervalSec={device.poll_interval_sec} time={time} />
             )}

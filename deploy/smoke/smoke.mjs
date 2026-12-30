@@ -161,6 +161,24 @@ await step('polling simulator lewat SNMPv3 dan event langsung', async () => {
   assert.ok(parts.length === 3 && parts.every((c) => c.status === 'ok'), JSON.stringify(system))
 })
 
+await step('CPU dan RAM terbaca, dan batasnya memicu alert', async () => {
+  const simulator = async () => (await call('GET', '/devices')).body.items.find((d) => d.name === 'Simulator')
+  const { id, health } = await simulator()
+  assert.ok(health.memory_percent > 0, JSON.stringify(health))
+  const { points } = (await call('GET', `/devices/${id}/metrics?bucket=1m`)).body
+  assert.ok(points.some((p) => p.memory_percent > 0))
+  const limit = async (memory_limit) =>
+    assert.equal((await call('PATCH', `/devices/${id}/health`, { memory_limit })).status, 200)
+  const active = async () =>
+    (await call('GET', '/alerts?status=active')).body.items.some((a) => a.rule_type === 'high_memory')
+  await limit(1)
+  await until('alert RAM', 30, active)
+  await limit(null)
+  await until('alert RAM selesai', 30, async () => !(await active()))
+  // net-snmp baru melaporkan CPU sekitar satu menit setelah menyala.
+  await until('CPU terbaca', 90, async () => (await simulator()).health.cpu_percent !== null)
+})
+
 await step('jalur antar dua switch terpantau', async () => {
   const added = async (path, body) => {
     const reply = await call('POST', path, body)

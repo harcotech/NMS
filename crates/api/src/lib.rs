@@ -2,6 +2,7 @@ mod alerts;
 pub mod auth;
 mod credentials;
 mod cursor;
+mod device_health;
 mod devices;
 pub mod error;
 mod extract;
@@ -73,6 +74,7 @@ pub fn router(state: AppState, cors: CorsLayer) -> Router {
                 .patch(devices::update)
                 .delete(devices::delete),
         )
+        .route("/devices/{id}/health", patch(device_health::set_limits))
         .route(
             "/devices/{id}/maintenance",
             post(maintenance::start_device).delete(maintenance::stop_device),

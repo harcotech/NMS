@@ -89,6 +89,7 @@ describe('form perangkat', () => {
     last_seen_at: null,
     created_at: '',
     updated_at: '',
+    health: {} as Device['health'],
     snmp: {
       version: 'v3',
       has_community: false,
