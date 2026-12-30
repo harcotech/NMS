@@ -282,7 +282,7 @@ export type LogPage = CursorPage<DeviceLog> & { from: string; to: string }
 export interface Channel {
   id: string
   name: string
-  provider: 'waha' | 'telegram'
+  provider: 'waha' | 'telegram' | 'shelly'
   session: string | null
   target: string
   has_base_url: boolean
@@ -295,9 +295,24 @@ export interface Channel {
   healthy: boolean | null
   health_detail: string | null
   health_checked_at: string | null
+  /** Hanya untuk `shelly`. */
+  siren: Siren | null
 }
 
-export type Delivery = 'pending' | 'sent' | 'failed' | 'dead'
+export type SirenTrigger = 'link_down' | 'device_down' | 'service_down' | 'interface_down'
+
+export interface Siren {
+  /** Nomor keluaran relay, mulai dari 0. */
+  output: number
+  seconds: number
+  triggers: SirenTrigger[]
+  /** Jam tenang menurut zona waktu server, `HH:MM`. */
+  quiet_from: string | null
+  quiet_to: string | null
+}
+
+/** `skipped`: sengaja tidak dikirim, mis. sirine di jam tenang. */
+export type Delivery = 'pending' | 'sent' | 'failed' | 'dead' | 'skipped'
 
 export interface OutboxMessage {
   id: number
@@ -436,7 +451,16 @@ export interface Summary {
   services: StatusCounts
   active_alerts: Record<Severity, number>
   /** `gateways`: kanal yang aktif. Nol berarti gangguan tidak dikirim ke mana pun. */
-  notifications: { failed: number; dead: number; gateways: number; gateways_down: number; gateways_unchecked: number }
+  notifications: {
+    failed: number
+    dead: number
+    gateways: number
+    gateways_down: number
+    gateways_unchecked: number
+    sirens: number
+    sirens_down: number
+    sirens_unchecked: number
+  }
   traffic: { rx_bps: number; tx_bps: number }
   top_interfaces: {
     interface_id: string

@@ -111,6 +111,94 @@ async fn channels_never_reveal_their_secrets(db: PgPool) -> TestResult {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn sirens_have_their_own_settings(db: PgPool) -> TestResult {
+    let app = app(db)?;
+    let admin = app.token("admin", Role::Admin).await?;
+    let settings = json!({"output": 0, "seconds": 30, "triggers": ["link_down", "device_down"],
+        "quiet_from": "22:00", "quiet_to": "05:30"});
+    let siren = |change: serde_json::Value| {
+        let mut body = json!({"name": "Sirine NOC", "provider": "shelly",
+            "target": "192.168.10.50", "siren": settings.clone()});
+        for (key, value) in change.as_object().into_iter().flatten() {
+            match key.strip_prefix("siren.") {
+                Some(key) => body["siren"][key] = value.clone(),
+                None => body[key] = value.clone(),
+            }
+        }
+        body
+    };
+    for (field, change) in [
+        ("target", json!({"target": "http://192.168.10.50/"})),
+        ("target", json!({"target": "169.254.169.254"})),
+        ("base_url", json!({"base_url": "http://x"})),
+        ("secret", json!({"secret": "x"})),
+        ("session", json!({"session": "x"})),
+        ("is_fallback", json!({"is_fallback": true})),
+        ("siren", json!({"siren": null})),
+        ("siren.output", json!({"siren.output": 8})),
+        ("siren.seconds", json!({"siren.seconds": 4})),
+        ("siren.seconds", json!({"siren.seconds": 121})),
+        ("siren.triggers", json!({"siren.triggers": []})),
+        ("body", json!({"siren.triggers": ["disk_space"]})),
+        ("siren.quiet_to", json!({"siren.quiet_to": null})),
+        ("siren.quiet_to", json!({"siren.quiet_to": "22:00"})),
+        ("body", json!({"siren.quiet_to": "25:00"})),
+    ] {
+        let reply = app.call("POST", PATH, &admin, Some(siren(change))).await?;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            reply.json["error"]["fields"][field].is_string(),
+            "{field}: {}",
+            reply.text
+        );
+    }
+    let created = app
+        .call("POST", PATH, &admin, Some(siren(json!({}))))
+        .await?;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.text);
+    assert_eq!(created.json["siren"], settings);
+    let id = created.json["id"].as_str().ok_or("tanpa id")?.to_owned();
+
+    // Sirine saja tidak berarti gangguan dikirim ke grup.
+    let summary = app.call("GET", "/dashboard/summary", &admin, None).await?;
+    let seen = &summary.json["notifications"];
+    assert_eq!(seen["gateways"], 0);
+    assert_eq!(seen["sirens"], 1);
+    assert_eq!(seen["sirens_unchecked"], 1);
+
+    let path = format!("{PATH}/{id}");
+    let quiet_off = json!({"seconds": 60, "triggers": ["interface_down"]});
+    let body = json!({"name": "Sirine", "siren": quiet_off});
+    let reply = app.call("PATCH", &path, &admin, Some(body)).await?;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let expected = json!({"output": 0, "seconds": 60, "triggers": ["interface_down"],
+        "quiet_from": null, "quiet_to": null});
+    assert_eq!(reply.json["siren"], expected);
+    for body in [json!({"secret": "x"}), json!({"is_fallback": true})] {
+        let reply = app.call("PATCH", &path, &admin, Some(body)).await?;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let test = json!({"channel_id": id});
+    let reply = app
+        .call("POST", "/notifications/test", &admin, Some(test))
+        .await?;
+    assert_eq!(reply.json["text"], "Uji sirine NMS.", "{}", reply.text);
+
+    // Kanal pesan tidak punya pengaturan sirine.
+    let telegram = json!({"name": "TG", "provider": "telegram", "target": "-1", "secret": "1:a"});
+    let mut wrong = telegram.clone();
+    wrong["siren"] = settings.clone();
+    let reply = app.call("POST", PATH, &admin, Some(wrong)).await?;
+    assert!(reply.json["error"]["fields"]["siren"].is_string());
+    let reply = app.call("POST", PATH, &admin, Some(telegram)).await?;
+    assert!(reply.json["siren"].is_null(), "{}", reply.text);
+
+    let reply = app.call("DELETE", &path, &admin, None).await?;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn test_messages_and_failures_are_visible(db: PgPool) -> TestResult {
     let app = app(db)?;
     let admin = app.token("admin", Role::Admin).await?;
@@ -153,7 +241,8 @@ async fn test_messages_and_failures_are_visible(db: PgPool) -> TestResult {
     .await?;
     let summary = app.call("GET", "/dashboard/summary", &viewer, None).await?;
     let expected = json!({
-        "failed": 0, "dead": 1, "gateways": 1, "gateways_down": 1, "gateways_unchecked": 0
+        "failed": 0, "dead": 1, "gateways": 1, "gateways_down": 1, "gateways_unchecked": 0,
+        "sirens": 0, "sirens_down": 0, "sirens_unchecked": 0
     });
     assert_eq!(summary.json["notifications"], expected);
     let list = app.call("GET", PATH, &operator, None).await?;

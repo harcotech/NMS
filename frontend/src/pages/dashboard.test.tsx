@@ -17,7 +17,7 @@ const summary: Summary = {
   devices: none,
   services: { ...none, total: 3, up: 2, down: 1 },
   active_alerts: { critical: 1, warning: 0, info: 0 },
-  notifications: { failed: 0, dead: 0, gateways: 1, gateways_down: 0, gateways_unchecked: 0 },
+  notifications: { failed: 0, dead: 0, gateways: 1, gateways_down: 0, gateways_unchecked: 0, sirens: 0, sirens_down: 0, sirens_unchecked: 0 },
   traffic: { rx_bps: 0, tx_bps: 0 },
   top_interfaces: [],
 }

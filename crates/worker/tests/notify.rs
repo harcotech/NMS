@@ -2,10 +2,11 @@
 
 mod common;
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -598,5 +599,281 @@ async fn a_logged_out_session_keeps_messages_waiting(db: PgPool) -> TestResult {
     assert_eq!(status, "failed");
     whatsapp.set_down(false);
     assert_eq!(round(&dispatcher).await?, 1);
+    Ok(())
+}
+
+/// Relay tiruan: mencatat lama tiap bunyi, atau menjawab dengan status lain.
+#[derive(Clone)]
+struct Relay {
+    rings: Arc<Mutex<Vec<u32>>>,
+    status: Arc<Mutex<StatusCode>>,
+}
+
+impl Relay {
+    fn rings(&self) -> Vec<u32> {
+        std::mem::take(&mut *self.rings.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn answer(&self, status: StatusCode) {
+        *self.status.lock().unwrap_or_else(PoisonError::into_inner) = status;
+    }
+}
+
+async fn relay_get(
+    State(relay): State<Relay>,
+    Query(query): Query<HashMap<String, String>>,
+) -> (StatusCode, String) {
+    let status = *relay.status.lock().unwrap_or_else(PoisonError::into_inner);
+    if status != StatusCode::OK {
+        // 202: perangkat lain yang menjawab apa saja.
+        return (status, "<html>".into());
+    }
+    let on = query.get("turn").is_some_and(|v| v == "on");
+    if let Some(seconds) = query.get("timer").filter(|_| on) {
+        let mut rings = relay.rings.lock().unwrap_or_else(PoisonError::into_inner);
+        rings.push(seconds.parse().unwrap_or_default());
+    }
+    (status, format!(r#"{{"ison": {on}, "has_timer": {on}}}"#))
+}
+
+/// Kanal sirine 30 detik untuk jalur dan perangkat, di keluaran 1 relay tiruan.
+async fn add_siren(db: &PgPool) -> AnyResult<Relay> {
+    let relay = Relay {
+        rings: Arc::default(),
+        status: Arc::new(Mutex::new(StatusCode::OK)),
+    };
+    let app = Router::new()
+        .route("/relay/1", get(relay_get))
+        .with_state(relay.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?.to_string();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    sqlx::query(
+        "WITH c AS (INSERT INTO notification_channels (name, provider, target)
+                    VALUES ('sirine', 'shelly', $1) RETURNING id)
+         INSERT INTO notification_sirens (channel_id, output, triggers)
+         SELECT id, 1, '{link_down,device_down}' FROM c",
+    )
+    .bind(address)
+    .execute(db)
+    .await?;
+    Ok(relay)
+}
+
+async fn alert(db: &PgPool, rule: &str, severity: &str) -> TestResult {
+    sqlx::query(
+        "INSERT INTO alerts (device_id, rule_type, severity, message, dedup_key)
+         SELECT id, $1, $2, $1, gen_random_uuid()::text FROM devices LIMIT 1",
+    )
+    .bind(rule)
+    .bind(severity)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Keadaan dan alasan pesan sirine, urut waktu masuk.
+async fn siren_log(db: &PgPool) -> AnyResult<Vec<(String, Option<String>)>> {
+    Ok(sqlx::query_as(
+        "SELECT o.status, o.last_error FROM notification_outbox o
+         JOIN notification_sirens s ON s.channel_id = o.channel_id ORDER BY o.id",
+    )
+    .fetch_all(db)
+    .await?)
+}
+
+const REST_IS_OVER: &str = "UPDATE notification_outbox SET sent_at = sent_at - interval '91 s'
+     WHERE status = 'sent'";
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_siren_rings_once_for_simultaneous_outages(db: PgPool) -> TestResult {
+    let (whatsapp, dispatcher) = start(&db).await?;
+    // Alert `sw mati` sudah ada sebelum sirinenya dipasang.
+    seed(&db).await?;
+    let relay = add_siren(&db).await?;
+    dispatcher.check_health().await?;
+    let healthy: Vec<bool> = sqlx::query_scalar(
+        "SELECT ok FROM notification_channel_health h
+         JOIN notification_sirens s ON s.channel_id = h.channel_id",
+    )
+    .fetch_all(&db)
+    .await?;
+    assert_eq!(healthy, [true]);
+    round(&dispatcher).await?;
+    assert!(relay.rings().is_empty(), "gangguan lama atau pemeriksaan");
+
+    // Dipilih menurut jenisnya, bukan tingkatnya.
+    alert(&db, "device_down", "warning").await?;
+    alert(&db, "device_down", "critical").await?;
+    alert(&db, "high_utilization", "critical").await?;
+    alert(&db, "interface_down", "critical").await?;
+    round(&dispatcher).await?;
+    assert_eq!(relay.rings(), [30]);
+    assert!(whatsapp.texts().join("\n").contains("high_utilization"));
+
+    // Selama bunyi dan jedanya, yang baru menunggu; yang sudah selesai tidak dibunyikan.
+    alert(&db, "device_down", "critical").await?;
+    round(&dispatcher).await?;
+    assert!(relay.rings().is_empty());
+    sql(
+        &db,
+        "UPDATE alerts SET status = 'resolved', resolved_at = now()",
+    )
+    .await?;
+    alert(&db, "device_down", "critical").await?;
+    round(&dispatcher).await?;
+    assert!(relay.rings().is_empty());
+    sql(&db, REST_IS_OVER).await?;
+    round(&dispatcher).await?;
+    assert_eq!(relay.rings(), [30]);
+    let log = siren_log(&db).await?;
+    let status: Vec<&str> = log.iter().map(|row| row.0.as_str()).collect();
+    assert_eq!(status, ["sent", "sent", "skipped", "sent"]);
+    assert!(
+        log[2]
+            .1
+            .as_deref()
+            .is_some_and(|why| why.contains("selesai"))
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_broken_link_rings_the_siren_at_once_but_its_recovery_does_not(db: PgPool) -> TestResult {
+    let (whatsapp, dispatcher) = start(&db).await?;
+    let relay = add_siren(&db).await?;
+    let link = seed_link(&db).await?;
+    let runner = tokio::spawn(notify::run(dispatcher.clone()));
+    sleep(Duration::from_millis(500)).await;
+    set_link(&dispatcher, link, 2).await?;
+    let began = Instant::now();
+    let mut rings = Vec::new();
+    while rings.is_empty() && began.elapsed() < Duration::from_secs(1) {
+        sleep(Duration::from_millis(10)).await;
+        rings = relay.rings();
+    }
+    println!("sampai sirine berbunyi: {:?}", began.elapsed());
+    assert_eq!(rings, [30]);
+    let (text, _) = wait_for(&whatsapp, Duration::from_secs(1)).await?;
+    assert!(text.starts_with("[DOWN]"), "{text}");
+    runner.abort();
+
+    sql(&db, REST_IS_OVER).await?;
+    set_link(&dispatcher, link, 1).await?;
+    round(&dispatcher).await?;
+    assert!(whatsapp.texts().join("\n").contains("[UP]"));
+    assert!(relay.rings().is_empty());
+    assert_eq!(siren_log(&db).await?.len(), 1);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn quiet_hours_silence_outages_but_not_the_test_button(db: PgPool) -> TestResult {
+    let (_, dispatcher) = start(&db).await?;
+    seed(&db).await?;
+    let relay = add_siren(&db).await?;
+    // Jendela dua jam di sekitar sekarang; bisa melewati tengah malam.
+    sql(
+        &db,
+        "UPDATE notification_sirens SET
+             quiet_from = (now() AT TIME ZONE 'Asia/Jakarta' - interval '1 hour')::time,
+             quiet_to = (now() AT TIME ZONE 'Asia/Jakarta' + interval '1 hour')::time",
+    )
+    .await?;
+    alert(&db, "device_down", "critical").await?;
+    sql(
+        &db,
+        "INSERT INTO notification_outbox (channel_id, dedup_key, payload_json)
+         SELECT channel_id, 'test:1', '{}' FROM notification_sirens",
+    )
+    .await?;
+    round(&dispatcher).await?;
+    assert_eq!(relay.rings(), [3]);
+    let mut log = siren_log(&db).await?;
+    log.sort();
+    assert_eq!(log[1], ("skipped".into(), Some("jam tenang".into())));
+
+    // Di luar jam tenang; pesan uji tidak membuat gangguan ikut menunggu.
+    sql(
+        &db,
+        "UPDATE notification_sirens SET quiet_from = quiet_to,
+             quiet_to = quiet_to + interval '1 hour'",
+    )
+    .await?;
+    alert(&db, "device_down", "critical").await?;
+    round(&dispatcher).await?;
+    assert_eq!(relay.rings(), [30]);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_unreachable_siren_gives_up_without_using_the_backup(db: PgPool) -> TestResult {
+    let (whatsapp, dispatcher) = start(&db).await?;
+    let telegram = add_telegram(&dispatcher).await?;
+    seed(&db).await?;
+    let relay = add_siren(&db).await?;
+    whatsapp.texts();
+    alert(&db, "device_down", "critical").await?;
+    for (status, reason) in [
+        (StatusCode::UNAUTHORIZED, "password"),
+        (StatusCode::NOT_FOUND, "bukan relay Shelly"),
+        (StatusCode::ACCEPTED, "bukan relay Shelly"),
+        (StatusCode::BAD_GATEWAY, "502"),
+    ] {
+        relay.answer(status);
+        round(&dispatcher).await?;
+        let log = siren_log(&db).await?;
+        assert_eq!(log[0].0, "failed");
+        assert!(
+            log[0].1.as_deref().is_some_and(|why| why.contains(reason)),
+            "{log:?}"
+        );
+        sql(&db, SKIP_WAIT).await?;
+    }
+    for _ in 0..12 {
+        round(&dispatcher).await?;
+        sql(&db, SKIP_WAIT).await?;
+    }
+    let last: (String, i32) = sqlx::query_as(
+        "SELECT status, attempts FROM notification_outbox
+         WHERE channel_id = (SELECT channel_id FROM notification_sirens)",
+    )
+    .fetch_one(&db)
+    .await?;
+    assert_eq!(last, ("dead".into(), 15));
+    // Pesannya sudah sampai lewat WhatsApp.
+    assert!(whatsapp.texts().join("\n").contains("device_down"));
+    assert!(telegram.texts().is_empty());
+    Ok(())
+}
+
+/// Hanya ada sirine, jadi jalur yang sudah putus belum pernah dikabarkan ke kanal mana pun.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_new_siren_rings_only_for_what_happens_after_it(db: PgPool) -> TestResult {
+    let (_, dispatcher) = start(&db).await?;
+    let link = seed_link(&db).await?;
+    sql(
+        &db,
+        "UPDATE notification_channels SET enabled = false;
+         UPDATE network_links SET notify_mode = 'any_side_down'",
+    )
+    .await?;
+    set_link(&dispatcher, link, 1).await?;
+    sql(
+        &db,
+        "UPDATE interfaces i SET oper_status = 2 FROM network_links l
+         WHERE i.id = l.a_interface_id",
+    )
+    .await?;
+    correlate::apply(&db, &dispatcher.zone, link, Cause::default()).await?;
+    let relay = add_siren(&db).await?;
+    correlate::tend(&db, &dispatcher.zone).await?;
+    round(&dispatcher).await?;
+    assert!(relay.rings().is_empty(), "putus sebelum sirine dipasang");
+
+    // Sisi satunya ikut putus: ini kejadian baru.
+    set_link(&dispatcher, link, 2).await?;
+    round(&dispatcher).await?;
+    assert_eq!(relay.rings(), [30]);
     Ok(())
 }

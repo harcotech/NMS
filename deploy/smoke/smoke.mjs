@@ -191,6 +191,17 @@ await step('jalur antar dua switch terpantau', async () => {
   await until('jalur up', 30, async () => (await call('GET', `/links/${link}`)).body.status === 'up')
 })
 
+await step('relay sirine terhubung dari container worker', async () => {
+  const siren = { seconds: 20, triggers: ['link_down'] }
+  const channel = { name: 'Sirine', provider: 'shelly', target: 'waha:3000', siren }
+  const reply = await call('POST', '/notifications/channels', channel)
+  assert.equal(reply.status, 201, JSON.stringify(reply.body))
+  await until('sirine siap', 90, async () => {
+    const { sirens, sirens_down, sirens_unchecked } = (await call('GET', '/dashboard/summary')).body.notifications
+    return sirens === 1 && sirens_down + sirens_unchecked === 0
+  })
+})
+
 await step('website, port, dan ping diperiksa dari container worker', async () => {
   const common = { interval_sec: 20, timeout_sec: 5 }
   for (const service of [

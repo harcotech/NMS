@@ -141,6 +141,12 @@ function gatewayState({ gateways, gateways_down, gateways_unchecked }: Summary['
   return { tone: 'good', text: 'berjalan' }
 }
 
+function sirenState({ sirens_down, sirens_unchecked }: Summary['notifications']): PartState {
+  if (sirens_down > 0) return { tone: 'bad', text: 'relay tidak menjawab', note: 'sirine tidak akan berbunyi' }
+  if (sirens_unchecked > 0) return { tone: 'warn', text: 'belum diperiksa' }
+  return { tone: 'good', text: 'siap' }
+}
+
 /** Bagian NMS sendiri. Bila mati, status lain di halaman ini bisa sudah usang. */
 function partState(part: Summary['system'][number]): PartState {
   const { component, status, last_heartbeat_at: last } = part
@@ -166,6 +172,7 @@ export function SystemStatus({ data }: { data: Summary }) {
     ...partState(part),
   }))
   rows.push({ label: 'Gateway notifikasi', ...gatewayState(data.notifications) })
+  if (data.notifications.sirens > 0) rows.push({ label: 'Sirine', ...sirenState(data.notifications) })
   return (
     <Card>
       <CardHeader>

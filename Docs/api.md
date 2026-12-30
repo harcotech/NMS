@@ -62,7 +62,7 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `POST /alerts/{id}/acknowledge` | operator | |
 | `POST /alerts/{id}/resolve` | operator | |
 | `GET /notifications/channels` | operator | keadaan gateway di `healthy` dan `health_detail` |
-| `POST /notifications/channels` | admin | `{name, provider, target, base_url?, session?, secret?, min_severity?, is_fallback?, enabled?}` |
+| `POST /notifications/channels` | admin | `{name, provider, target, base_url?, session?, secret?, min_severity?, is_fallback?, siren?, enabled?}` |
 | `PATCH, DELETE /notifications/channels/{id}` | admin | kanal dari `.env` ditolak (409) |
 | `POST /notifications/test` | admin | `{channel_id}`; 202, hasilnya di riwayat |
 | `GET /system/update` | admin | commit dan nomor versi (`current_version`, `latest_version`) yang terpasang dan terbaru, `commits` yang belum terpasang, dan `run` terakhir (`running`, `success`, `failed`) |
@@ -154,11 +154,19 @@ Diperiksa worker dari server NMS, bukan dari browser.
 
 - `provider`: `waha` (butuh `base_url`) atau `telegram` (butuh `secret`). `secret` dan `base_url` tidak pernah
   dikembalikan, hanya `has_secret` dan `has_base_url`. Mengganti `base_url` mewajibkan `secret` diisi ulang.
+- `provider` `shelly` adalah sirine lewat relay: `target` berisi alamat relay tanpa `http://`, dan `siren` wajib diisi:
+  `{output, seconds, triggers, quiet_from, quiet_to}`. `output` 0-7 (bawaan 0), `seconds` 5-120, dan `triggers` berisi
+  `link_down`, `device_down`, `service_down`, atau `interface_down`. Jam tenang `HH:MM` menurut `APP_TIMEZONE`; keduanya
+  `null` bila tidak dipakai. `base_url`, `session`, `secret`, dan `is_fallback` ditolak; `min_severity` tidak berpengaruh.
+  Kanal lain menjawab `siren: null`.
 - `session` hanya huruf, angka, `_`, dan `-`. `base_url` tidak boleh alamat 169.254.x.x.
 - `is_fallback`: dipakai setelah kanal utama gagal dua kali, atau langsung bila gateway menolak pesannya.
 - Status pesan: `pending`, `sent`, `failed` (akan diulang), `dead` (menyerah, atau ditolak gateway yang sedang siap). Mematikan kanal membuat antreannya `dead`.
-- `notifications` di `/dashboard/summary`: `{failed, dead, gateways, gateways_down, gateways_unchecked}`; `dead`
-  dihitung tujuh hari terakhir. `gateways` adalah kanal yang aktif; nol berarti gangguan tidak dikirim ke mana pun.
+  `skipped`: sirine sengaja tidak berbunyi, mis. di jam tenang; alasannya di `last_error`.
+- `notifications` di `/dashboard/summary`: `{failed, dead, gateways, gateways_down, gateways_unchecked, sirens,
+  sirens_down, sirens_unchecked}`; `dead`
+  dihitung tujuh hari terakhir. `gateways` adalah kanal pesan yang aktif; nol berarti gangguan tidak dikirim ke
+  mana pun. Sirine dihitung terpisah karena tidak menggantikan pesan.
 
 ## Metrik
 

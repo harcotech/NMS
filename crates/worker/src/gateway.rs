@@ -168,7 +168,7 @@ impl Provider for Telegram {
     }
 }
 
-fn join(base: &str, path: &[&str]) -> Option<Url> {
+pub(crate) fn join(base: &str, path: &[&str]) -> Option<Url> {
     let mut url = Url::parse(base)
         .ok()
         .filter(|url| matches!(url.scheme(), "http" | "https"))?;
@@ -176,23 +176,32 @@ fn join(base: &str, path: &[&str]) -> Option<Url> {
     Some(url)
 }
 
+/// Jawaban apa adanya, apa pun status HTTP-nya.
+pub(crate) async fn exchange(
+    service: &str,
+    request: RequestBuilder,
+    secret: Option<&SecretString>,
+) -> Result<(StatusCode, String), SendError> {
+    let response = request.send().await.map_err(|e| {
+        let cause = clip(&redact(&causes(&e.without_url()), secret));
+        SendError::Unavailable(format!("{service} tidak bisa dihubungi: {cause}"))
+    })?;
+    let status = response.status();
+    Ok((status, response.text().await.unwrap_or_default()))
+}
+
 async fn call(
     service: &str,
     request: RequestBuilder,
     secret: Option<&SecretString>,
 ) -> Result<Value, SendError> {
-    // Sebagian gateway mengulang isi permintaan di pesan errornya.
-    let safe = |text: &str| clip(&redact(text, secret));
-    let response = request.send().await.map_err(|e| {
-        let cause = safe(&causes(&e.without_url()));
-        SendError::Unavailable(format!("{service} tidak bisa dihubungi: {cause}"))
-    })?;
-    let status = response.status();
-    let body = response.text().await.unwrap_or_default();
+    let (status, body) = exchange(service, request, secret).await?;
     if status.is_success() {
         return Ok(serde_json::from_str(&body).unwrap_or(Value::Null));
     }
-    let message = format!("{service} menjawab {status}: {}", safe(&body));
+    // Sebagian gateway mengulang isi permintaan di pesan errornya.
+    let body = clip(&redact(&body, secret));
+    let message = format!("{service} menjawab {status}: {body}");
     let busy = matches!(
         status,
         StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
@@ -212,7 +221,7 @@ fn redact(text: &str, secret: Option<&SecretString>) -> String {
     }
 }
 
-fn clip(text: &str) -> String {
+pub(crate) fn clip(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(300).collect()
 }
 

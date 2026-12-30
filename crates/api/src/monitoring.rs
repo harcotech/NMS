@@ -21,11 +21,15 @@ struct Notifications {
     failed: i64,
     /// Menyerah dalam tujuh hari terakhir.
     dead: i64,
-    /// Kanal yang aktif. Nol berarti tidak ada gangguan yang dikirim ke mana pun.
+    /// Kanal pesan yang aktif. Nol berarti tidak ada gangguan yang dikirim ke mana pun.
     gateways: i64,
     gateways_down: i64,
     /// Belum pernah diperiksa worker, mis. kanal yang baru dibuat.
     gateways_unchecked: i64,
+    /// Dihitung terpisah: sirine tidak menggantikan pesan.
+    sirens: i64,
+    sirens_down: i64,
+    sirens_unchecked: i64,
 }
 
 #[derive(Serialize)]
@@ -207,10 +211,13 @@ pub async fn summary(_: CurrentUser, State(state): State<AppState>) -> ApiResult
         "SELECT (SELECT count(*) FROM notification_outbox WHERE status = 'failed') AS failed,
                 (SELECT count(*) FROM notification_outbox
                  WHERE status = 'dead' AND created_at > now() - interval '7 days') AS dead,
-                count(*) AS gateways,
-                count(*) FILTER (WHERE NOT h.ok) AS gateways_down,
-                count(*) FILTER (WHERE h.ok IS NULL) AS gateways_unchecked
-         FROM notification_channels c
+                count(*) FILTER (WHERE NOT siren) AS gateways,
+                count(*) FILTER (WHERE NOT siren AND NOT h.ok) AS gateways_down,
+                count(*) FILTER (WHERE NOT siren AND h.ok IS NULL) AS gateways_unchecked,
+                count(*) FILTER (WHERE siren) AS sirens,
+                count(*) FILTER (WHERE siren AND NOT h.ok) AS sirens_down,
+                count(*) FILTER (WHERE siren AND h.ok IS NULL) AS sirens_unchecked
+         FROM notification_channels c CROSS JOIN LATERAL (SELECT c.provider = 'shelly' AS siren)
          LEFT JOIN notification_channel_health h ON h.channel_id = c.id
          WHERE c.enabled",
     )

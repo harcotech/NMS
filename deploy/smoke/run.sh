@@ -110,6 +110,13 @@ link_to() { # down|up: ubah kedua port, lapor lewat trap, tunggu browser dan Wha
 }
 link_to down
 echo "LOLOS dua switch putus: trap, verifikasi, browser, dan WhatsApp"
+for try in $(seq 20); do
+  rings=$("${compose[@]}" logs --no-log-prefix waha 2>/dev/null | grep '^SIRINE' || true)
+  if [ -n "$rings" ]; then break; fi
+  sleep 0.5
+done
+[ "$rings" = 'SIRINE 20' ] || { echo "GAGAL sirine: '$rings'"; exit 1; }
+echo "LOLOS sirine berbunyi sekali untuk jalur putus"
 link_to up
 echo "LOLOS dua switch tersambung lagi: browser dan WhatsApp"
 

@@ -21,6 +21,19 @@ it.each([
   expect(row(all, down, unchecked)).toBe(text)
 })
 
+it.each([
+  [1, 0, 'Sirine: siap'],
+  [0, 1, 'Sirine: belum diperiksa'],
+  [0, 0, 'Sirine: relay tidak menjawabsirine tidak akan berbunyi'],
+])('menampilkan sirine terpisah dari gateway pesan (%i siap, %i belum diperiksa)', (ready, unchecked, text) => {
+  const sirens = { sirens: 1, sirens_down: 1 - ready - unchecked, sirens_unchecked: unchecked }
+  const notifications = { failed: 0, dead: 0, gateways: 0, gateways_down: 0, gateways_unchecked: 0, ...sirens }
+  render(<SystemStatus data={{ system: [], notifications } as unknown as Summary} />)
+  const [gateway, siren] = screen.getAllByRole('listitem').map((item) => item.textContent)
+  expect(gateway).toContain('belum ada kanal')
+  expect(siren).toBe(text)
+})
+
 const GIB = 1024 ** 3
 const hourAgo = () => new Date(Date.now() - 3_600_000).toISOString()
 

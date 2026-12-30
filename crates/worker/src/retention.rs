@@ -48,7 +48,7 @@ pub async fn prune(db: &PgPool, days: u16) -> Result<u64, sqlx::Error> {
         // Catatan milik alert yang masih aktif mencegah pesannya terkirim dua kali.
         "DELETE FROM notification_outbox WHERE id IN (SELECT o.id FROM notification_outbox o
              LEFT JOIN alerts a ON a.id = o.alert_id
-             WHERE o.status IN ('sent', 'dead') AND coalesce(a.status, 'resolved') = 'resolved'
+             WHERE o.status IN ('sent', 'dead', 'skipped') AND coalesce(a.status, 'resolved') = 'resolved'
                AND o.created_at < now() - make_interval(days => $1)
                AND coalesce(a.resolved_at, '-infinity') < now() - interval '2 days' LIMIT $2)",
     ] {

@@ -22,6 +22,7 @@ use uuid::Uuid;
 use crate::correlate::duration;
 use crate::gateway::{self, Provider, SendError};
 use crate::rules::INTERFACE_DOWN;
+use crate::siren::REST_SECONDS;
 
 /// Jaring pengaman. Biasanya pengiriman dipicu langsung oleh event.
 const EVERY: Duration = Duration::from_secs(5);
@@ -150,7 +151,8 @@ pub async fn watch_health(dispatcher: Dispatcher) {
 
 impl Dispatcher {
     /// Antrekan alert baru, lalu kembalikan kanal yang punya pesan siap kirim. Kanal yang baru gagal ditunggu
-    /// dulu, supaya `UP` tidak mendahului `DOWN`.
+    /// dulu, supaya `UP` tidak mendahului `DOWN`. Sirine yang baru berbunyi juga ditunggu, supaya banyak
+    /// gangguan beruntun tidak membuatnya berbunyi terus.
     pub async fn due(&self) -> Result<Vec<Uuid>, AppError> {
         self.collect().await?;
         sqlx::query_scalar(
@@ -159,8 +161,14 @@ impl Dispatcher {
              WHERE o.status IN ('pending', 'failed') AND o.next_retry_at <= now()
                AND NOT EXISTS (SELECT FROM notification_outbox f
                                WHERE f.channel_id = o.channel_id AND f.status = 'failed'
-                                 AND f.next_retry_at > now())",
+                                 AND f.next_retry_at > now())
+               AND NOT EXISTS (SELECT FROM notification_sirens s
+                               JOIN notification_outbox r ON r.channel_id = s.channel_id
+                               WHERE s.channel_id = o.channel_id AND r.status = 'sent'
+                                 AND r.dedup_key NOT LIKE 'test:%'
+                                 AND r.sent_at > now() - make_interval(secs => s.seconds + $1))",
         )
+        .bind(REST_SECONDS)
         .fetch_all(&self.db)
         .await
         .map_err(Into::into)
@@ -187,13 +195,16 @@ impl Dispatcher {
              SELECT c.id AS channel_id, a.id AS alert_id, a.rule_type, a.severity, a.message,
                     a.triggered_at, NULL::timestamptz AS resolved_at, false AS is_up
              FROM audible a CROSS JOIN notification_channels c
+             LEFT JOIN notification_sirens s ON s.channel_id = c.id
              WHERE c.enabled AND NOT c.is_fallback AND a.status = 'open'
                AND a.rule_type <> 'optical_power'
                -- Port milik jalur sudah dikabarkan lewat pesan jalurnya.
                AND NOT (a.rule_type = $1 AND a.on_link)
-               AND array_position(ARRAY['info', 'warning', 'critical'], c.min_severity)
-                   <= array_position(ARRAY['info', 'warning', 'critical'], a.severity)
+               AND notification_wanted(c.min_severity, s.triggers, a.severity, a.rule_type)
                AND greatest(a.triggered_at, a.muted_until) > now() - interval '1 day'
+               -- Memasang atau mengubah sirine tidak membunyikan gangguan yang sudah lama ada.
+               AND (s.channel_id IS NULL
+                    OR greatest(a.triggered_at, a.muted_until) > c.updated_at)
                AND NOT EXISTS (SELECT FROM notification_outbox o WHERE o.channel_id = c.id
                                  AND o.dedup_key = 'alert:' || a.id || ':raised')
              UNION ALL
@@ -203,7 +214,7 @@ impl Dispatcher {
                                                   = coalesce(i.session_name, i.if_name, i.if_descr))
                             WHERE i.id = a.interface_id AND n.oper_status = 1)
              FROM audible a CROSS JOIN notification_channels c
-             WHERE c.enabled AND a.status = 'resolved'
+             WHERE c.enabled AND c.provider <> 'shelly' AND a.status = 'resolved'
                AND greatest(a.resolved_at, a.muted_until) > now() - interval '1 day'
                AND EXISTS (SELECT FROM notification_outbox o
                            WHERE o.channel_id = c.id AND o.alert_id = a.id)
@@ -271,6 +282,9 @@ impl Dispatcher {
     /// Kirim pesan yang menunggu di satu kanal, digabung menjadi satu. Mengembalikan jumlahnya.
     pub async fn deliver(&self, channel: Uuid) -> Result<usize, String> {
         let database = |e: sqlx::Error| format!("database: {e}");
+        if let Some(siren) = self.siren(channel).await.map_err(|e| e.to_string())? {
+            return self.ring(channel, &siren).await;
+        }
         let mut batch: Vec<Message> = sqlx::query_as(
             "SELECT id, coalesce(payload_json ->> 'text', '') AS text, attempts
              FROM notification_outbox
@@ -303,15 +317,7 @@ impl Dispatcher {
         let ids: Vec<i64> = batch.iter().map(|m| m.id).collect();
         match result {
             Ok(()) => {
-                sqlx::query(
-                    "UPDATE notification_outbox SET status = 'sent', sent_at = now(),
-                         attempts = attempts + 1, last_error = NULL WHERE id = ANY($1)",
-                )
-                .bind(&ids)
-                .execute(&self.db)
-                .await
-                .map_err(|e| format!("pesan terkirim tetapi gagal dicatat: {e}"))?;
-                self.changed().await?;
+                self.sent(&ids).await?;
                 Ok(ids.len())
             }
             Err(error) => {
@@ -327,14 +333,26 @@ impl Dispatcher {
         }
     }
 
-    async fn changed(&self) -> Result<(), String> {
+    pub(crate) async fn sent(&self, ids: &[i64]) -> Result<(), String> {
+        sqlx::query(
+            "UPDATE notification_outbox SET status = 'sent', sent_at = now(),
+                 attempts = attempts + 1, last_error = NULL WHERE id = ANY($1)",
+        )
+        .bind(ids)
+        .execute(&self.db)
+        .await
+        .map_err(|e| format!("pesan terkirim tetapi gagal dicatat: {e}"))?;
+        self.changed().await
+    }
+
+    pub(crate) async fn changed(&self) -> Result<(), String> {
         publish(&self.db, &Event::Notifications)
             .await
             .map_err(|e| e.to_string())
     }
 
     /// `rejected`: pesan ini tidak akan diterima, jadi jangan menahan pesan berikutnya.
-    async fn fail(
+    pub(crate) async fn fail(
         &self,
         ids: &[i64],
         error: &str,
@@ -360,6 +378,7 @@ impl Dispatcher {
              SELECT c.id, o.alert_id, o.dedup_key, o.payload_json
              FROM notification_outbox o
              JOIN notification_channels p ON p.id = o.channel_id AND NOT p.is_fallback
+              AND p.provider <> 'shelly'
              JOIN alerts a ON a.id = o.alert_id
              JOIN notification_channels c ON c.enabled AND c.is_fallback
               AND array_position(ARRAY['info', 'warning', 'critical'], c.min_severity)
@@ -383,10 +402,14 @@ impl Dispatcher {
 
     pub async fn check_health(&self) -> Result<(), AppError> {
         for (channel, name) in self.enabled().await? {
-            let result = match self.provider(channel).await {
-                Ok(Some(provider)) => provider.health().await.map_err(SendError::into_message),
-                Ok(None) => continue,
-                Err(error) => Err(error),
+            let result = if let Some(siren) = self.siren(channel).await? {
+                siren.health(&self.http).await
+            } else {
+                match self.provider(channel).await {
+                    Ok(Some(provider)) => provider.health().await.map_err(SendError::into_message),
+                    Ok(None) => continue,
+                    Err(error) => Err(error),
+                }
             };
             // Hanya perubahan yang dikabarkan dan dicatat di log.
             let before: Option<bool> = sqlx::query_scalar(
@@ -425,11 +448,16 @@ impl Dispatcher {
         }
         let mut sent = Vec::new();
         for (channel, name) in channels {
-            if let Some(provider) = self.provider(channel).await? {
-                let result = provider.send("Uji notifikasi NMS berhasil.").await;
-                result.map_err(|e| format!("{name}: {}", e.into_message()))?;
-                sent.push(name);
-            }
+            let result =
+                if let Some(siren) = self.siren(channel).await.map_err(|e| e.to_string())? {
+                    siren.test(&self.http).await
+                } else if let Some(provider) = self.provider(channel).await? {
+                    provider.send("Uji notifikasi NMS berhasil.").await
+                } else {
+                    continue;
+                };
+            result.map_err(|e| format!("{name}: {}", e.into_message()))?;
+            sent.push(name);
         }
         Ok(sent)
     }
@@ -458,7 +486,7 @@ fn join(batch: &[Message]) -> String {
 }
 
 /// 5, 10, 20, 40, lalu 60 detik.
-fn backoff(attempts: i32) -> i32 {
+pub(crate) fn backoff(attempts: i32) -> i32 {
     let doubled = 5_i32.saturating_mul(1 << (attempts - 1).clamp(0, 8));
     doubled.min(MAX_BACKOFF)
 }

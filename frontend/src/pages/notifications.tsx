@@ -22,13 +22,14 @@ import { usePermissions } from '@/lib/auth'
 import { ago, stamp } from '@/lib/format'
 
 const LIMIT = 25
-const PROVIDER: Record<Channel['provider'], string> = { waha: 'WhatsApp', telegram: 'Telegram' }
+const PROVIDER: Record<Channel['provider'], string> = { waha: 'WhatsApp', telegram: 'Telegram', shelly: 'Sirine' }
 const STATUSES: { value: Delivery | 'all'; label: string }[] = [
   { value: 'all', label: 'Semua pesan' },
   { value: 'pending', label: 'Antre' },
   { value: 'sent', label: 'Terkirim' },
   { value: 'failed', label: 'Akan diulang' },
   { value: 'dead', label: 'Tidak terkirim' },
+  { value: 'skipped', label: 'Dilewati' },
 ]
 
 type Editing = { kind: 'form'; channel?: Channel } | { kind: 'delete' | 'test'; channel: Channel }
@@ -87,7 +88,7 @@ function Channels() {
       <CardContent>
         {test.isSuccess && (
           <p role="status" className={`mb-3 rounded-lg border p-3 text-sm ${GOOD}`}>
-            Pesan uji masuk antrean. Hasilnya tampil di riwayat di bawah.
+            Uji masuk antrean. Hasilnya tampil di riwayat di bawah.
           </p>
         )}
         <QueryView query={query}>
@@ -116,6 +117,9 @@ function Channels() {
                             PROVIDER[channel.provider],
                             channel.is_fallback && 'cadangan',
                             channel.from_env && 'diatur lewat .env',
+                            channel.siren && `berbunyi ${channel.siren.seconds} detik`,
+                            channel.siren?.quiet_from &&
+                              `tenang ${channel.siren.quiet_from}-${channel.siren.quiet_to}`,
                           ]
                             .filter(Boolean)
                             .join(', ')}
@@ -180,14 +184,16 @@ function Channels() {
       )}
       {editing?.kind === 'test' && (
         <Confirm
-          title={`Kirim pesan uji ke ${editing.channel.name}?`}
-          action="Kirim pesan uji"
+          title={editing.channel.siren ? `Bunyikan ${editing.channel.name}?` : `Kirim pesan uji ke ${editing.channel.name}?`}
+          action={editing.channel.siren ? 'Bunyikan' : 'Kirim pesan uji'}
           pending={test.isPending}
           error={test.error}
           onConfirm={() => test.mutate(editing.channel)}
           onClose={close}
         >
-          Pesan ini benar-benar masuk ke {editing.channel.target} dan terlihat semua anggotanya.
+          {editing.channel.siren
+            ? 'Sirine benar-benar berbunyi sekitar 3 detik, juga di jam tenang.'
+            : `Pesan ini benar-benar masuk ke ${editing.channel.target} dan terlihat semua anggotanya.`}
         </Confirm>
       )}
       {editing?.kind === 'delete' && (

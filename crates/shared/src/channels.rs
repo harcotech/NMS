@@ -151,6 +151,11 @@ pub fn is_base_url(raw: &str) -> bool {
     matches!(url.scheme(), "http" | "https") && host_allowed
 }
 
+/// Alamat relay sirine tanpa `http://`, boleh dengan port.
+pub fn is_relay_address(raw: &str) -> bool {
+    !raw.contains('/') && is_base_url(&format!("http://{raw}"))
+}
+
 /// Pesan yang belum terkirim tidak boleh muncul mendadak saat kanalnya dinyalakan lagi.
 pub async fn retire(tx: &mut PgConnection, channels: &[Uuid]) -> Result<(), sqlx::Error> {
     sqlx::query(
@@ -287,6 +292,16 @@ mod tests {
         assert!(is_session("noc-harco_1"));
         for bad in ["", "a b", "../x", "a/b", "sesi%20", "sési"] {
             assert!(!is_session(bad), "{bad}");
+        }
+        assert!(is_relay_address("192.168.10.50") && is_relay_address("relay.lan:8080"));
+        for bad in [
+            "",
+            "http://10.0.0.1",
+            "10.0.0.1/x",
+            "a@b",
+            "169.254.169.254",
+        ] {
+            assert!(!is_relay_address(bad), "{bad}");
         }
         assert!(is_telegram_token(&"123:Ab_-".into()));
         assert!(!is_telegram_token(&"123:a/../b".into()));

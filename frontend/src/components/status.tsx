@@ -115,6 +115,7 @@ const DELIVERY: Record<Delivery, Look> = {
   sent: { icon: CircleCheck, label: 'Terkirim', className: GOOD },
   failed: { icon: TriangleAlert, label: 'Akan diulang', className: WARN },
   dead: { icon: CircleX, label: 'Tidak terkirim', className: BAD },
+  skipped: { icon: Info, label: 'Dilewati', className: PLAIN },
 }
 
 export function DeliveryBadge({ status }: { status: Delivery }) {

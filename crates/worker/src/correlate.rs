@@ -358,13 +358,18 @@ impl Link {
         alert: Uuid,
         at: OffsetDateTime,
         source: Option<LinkSource>,
+        late: bool,
     ) -> Result<(), AppError> {
         if self.muted_until.is_some() {
             return Ok(());
         }
         let key = format!("alert:{alert}:{}", self.label().to_lowercase());
         let text = self.fault_text(zone, at, source)?;
-        outbox::queue(tx, alert, &key, "critical", &text).await?;
+        if late {
+            outbox::queue_late(tx, alert, &key, "critical", &text).await?;
+        } else {
+            outbox::queue(tx, alert, &key, "critical", &text).await?;
+        }
         Ok(())
     }
 }
@@ -461,7 +466,7 @@ pub async fn apply(
         (Change::Begin | Change::Worsen, _) if !suppressed => {
             let began = since.unwrap_or(at);
             let alert = link.raise(&mut tx, zone, DOWN, began).await?;
-            link.announce(&mut tx, zone, alert, at, cause.source)
+            link.announce(&mut tx, zone, alert, at, cause.source, false)
                 .await?;
         }
         _ => alerted = false,
@@ -592,7 +597,8 @@ pub async fn tend(db: &PgPool, zone: &AppTimezone) -> Result<Vec<Uuid>, AppError
                 && matches!(link.status, Status::Down | Status::Degraded)
                 && !outbox::has(&mut tx, alert).await?
             {
-                link.announce(&mut tx, zone, alert, since, None).await?;
+                link.announce(&mut tx, zone, alert, since, None, true)
+                    .await?;
             }
         }
     }

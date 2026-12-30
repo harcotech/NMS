@@ -11,6 +11,7 @@ pub mod retention;
 pub mod rules;
 pub mod scheduler;
 pub mod services;
+pub mod siren;
 pub mod store;
 pub mod totals;
 pub mod verify;

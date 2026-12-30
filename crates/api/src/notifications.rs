@@ -8,8 +8,9 @@ use nms_shared::channels::{self, Field};
 use nms_shared::events::{Event, publish};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
-use sqlx::PgConnection;
-use time::OffsetDateTime;
+use sqlx::postgres::PgRow;
+use sqlx::{FromRow, PgConnection, Row};
+use time::{OffsetDateTime, Time};
 use uuid::Uuid;
 use validator::{Validate, ValidationError};
 
@@ -24,6 +25,8 @@ use crate::extract::{ApiJson, ApiPath, ApiQuery, default_limit, nullable};
 pub enum Provider {
     Waha,
     Telegram,
+    /// Sirine lewat relay lokal.
+    Shelly,
 }
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize, sqlx::Type)]
@@ -34,6 +37,74 @@ pub enum Severity {
     Warning,
     #[default]
     Critical,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+#[expect(clippy::enum_variant_names, reason = "sama dengan jenis alertnya")]
+pub enum Trigger {
+    LinkDown,
+    DeviceDown,
+    ServiceDown,
+    InterfaceDown,
+}
+
+time::serde::format_description!(clock, Time, "[hour]:[minute]");
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Siren {
+    /// Nomor keluaran relay.
+    #[serde(default)]
+    output: i16,
+    seconds: i16,
+    triggers: Vec<Trigger>,
+    /// Jam tenang menurut `APP_TIMEZONE`, `HH:MM`.
+    #[serde(default, with = "clock::option")]
+    quiet_from: Option<Time>,
+    #[serde(default, with = "clock::option")]
+    quiet_to: Option<Time>,
+}
+
+impl Siren {
+    fn check(&self) -> ApiResult<()> {
+        let (field, message) = if !(0..=7).contains(&self.output) {
+            ("siren.output", "harus 0 sampai 7")
+        } else if !(5..=120).contains(&self.seconds) {
+            ("siren.seconds", "harus 5 sampai 120 detik")
+        } else if self.triggers.is_empty() {
+            ("siren.triggers", "pilih minimal satu")
+        } else if self.quiet_from.is_some() != self.quiet_to.is_some()
+            || (self.quiet_from.is_some() && self.quiet_from == self.quiet_to)
+        {
+            let message = "jam mulai dan selesai harus diisi dan berbeda";
+            ("siren.quiet_to", message)
+        } else {
+            return Ok(());
+        };
+        Err(ApiError::field(field, message))
+    }
+}
+
+/// Hanya kanal sirine yang memilikinya.
+#[derive(Serialize)]
+#[serde(transparent)]
+struct MaybeSiren(Option<Siren>);
+
+impl<'r> FromRow<'r, PgRow> for MaybeSiren {
+    fn from_row(row: &'r PgRow) -> sqlx::Result<Self> {
+        let Some(output) = row.try_get("output")? else {
+            return Ok(Self(None));
+        };
+        Ok(Self(Some(Siren {
+            output,
+            seconds: row.try_get("seconds")?,
+            triggers: row.try_get("triggers")?,
+            quiet_from: row.try_get("quiet_from")?,
+            quiet_to: row.try_get("quiet_to")?,
+        })))
+    }
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -55,6 +126,8 @@ pub struct Channel {
     health_detail: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
     health_checked_at: Option<OffsetDateTime>,
+    #[sqlx(flatten)]
+    siren: MaybeSiren,
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
@@ -68,8 +141,10 @@ macro_rules! select_channel {
                     c.base_url_enc IS NOT NULL AS has_base_url,
                     c.secret_enc IS NOT NULL AS has_secret, c.min_severity, c.is_fallback,
                     c.enabled, c.from_env, h.ok AS healthy, h.detail AS health_detail,
-                    h.checked_at AS health_checked_at, c.created_at, c.updated_at
+                    h.checked_at AS health_checked_at, c.created_at, c.updated_at,
+                    s.output, s.seconds, s.triggers, s.quiet_from, s.quiet_to
              FROM notification_channels c
+             LEFT JOIN notification_sirens s ON s.channel_id = c.id
              LEFT JOIN notification_channel_health h ON h.channel_id = c.id AND c.enabled ",
             $tail
         )
@@ -117,6 +192,7 @@ pub struct NewChannel {
     is_fallback: bool,
     #[serde(default = "enabled")]
     enabled: bool,
+    siren: Option<Siren>,
 }
 
 fn enabled() -> bool {
@@ -139,6 +215,7 @@ pub struct ChannelPatch {
     min_severity: Option<Severity>,
     is_fallback: Option<bool>,
     enabled: Option<bool>,
+    siren: Option<Siren>,
 }
 
 fn check_session(raw: &str) -> Result<(), ValidationError> {
@@ -159,7 +236,44 @@ fn check_target(provider: Provider, raw: &str) -> ApiResult<String> {
         }),
         Provider::Telegram if channels::is_telegram_target(raw) => Ok(raw.to_owned()),
         Provider::Telegram => Err(ApiError::field("target", "harus ID chat atau @nama_kanal")),
+        Provider::Shelly if channels::is_relay_address(raw) => Ok(raw.to_owned()),
+        Provider::Shelly => Err(ApiError::field(
+            "target",
+            "harus alamat relay tanpa http://, seperti 192.168.10.50",
+        )),
     }
+}
+
+/// Pengaturan yang tidak berlaku untuk jenis kanalnya ditolak, bukan diabaikan. `unused`: isian khusus
+/// kanal pesan yang ikut dikirim.
+fn check_siren(provider: Provider, siren: Option<&Siren>, unused: Option<&str>) -> ApiResult<()> {
+    match (provider, siren, unused) {
+        (Provider::Shelly, _, Some(field)) => {
+            Err(ApiError::field(field, "tidak dipakai untuk sirine"))
+        }
+        (Provider::Shelly, Some(siren), None) => siren.check(),
+        (Provider::Shelly, None, None) | (_, None, _) => Ok(()),
+        (_, Some(_), _) => Err(ApiError::field("siren", "hanya untuk sirine")),
+    }
+}
+
+async fn save_siren(tx: &mut PgConnection, id: Uuid, siren: &Siren) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO notification_sirens (channel_id, output, seconds, triggers, quiet_from, quiet_to)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (channel_id) DO UPDATE SET output = excluded.output,
+             seconds = excluded.seconds, triggers = excluded.triggers,
+             quiet_from = excluded.quiet_from, quiet_to = excluded.quiet_to",
+    )
+    .bind(id)
+    .bind(siren.output)
+    .bind(siren.seconds)
+    .bind(&siren.triggers)
+    .bind(siren.quiet_from)
+    .bind(siren.quiet_to)
+    .execute(tx)
+    .await
+    .map(drop)
 }
 
 fn check_base_url(url: &SecretString) -> ApiResult<()> {
@@ -177,6 +291,7 @@ fn check_secret(provider: Provider, secret: &SecretString) -> ApiResult<()> {
     let valid = match provider {
         Provider::Waha => !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_graphic()),
         Provider::Telegram => channels::is_telegram_token(secret),
+        Provider::Shelly => false,
     };
     if valid {
         return Ok(());
@@ -191,6 +306,17 @@ pub async fn create(
 ) -> ApiResult<(StatusCode, Json<Channel>)> {
     let provider = input.provider;
     let target = check_target(provider, &input.target)?;
+    let unused = [
+        ("base_url", input.base_url.is_some()),
+        ("secret", input.secret.is_some()),
+        ("session", input.session.is_some()),
+        ("is_fallback", input.is_fallback),
+    ];
+    let unused = unused.iter().find(|field| field.1).map(|field| field.0);
+    check_siren(provider, input.siren.as_ref(), unused)?;
+    if provider == Provider::Shelly && input.siren.is_none() {
+        return Err(ApiError::field("siren", "wajib diisi"));
+    }
     match (provider, &input.base_url, &input.secret) {
         (Provider::Waha, None, _) => return Err(ApiError::field("base_url", "wajib diisi")),
         (Provider::Telegram, Some(_), _) => {
@@ -212,6 +338,7 @@ pub async fn create(
             .transpose()
             .map_err(ApiError::internal)
     };
+    let mut tx = state.db.begin().await?;
     sqlx::query(
         "INSERT INTO notification_channels (id, name, provider, base_url_enc, session, target,
                                             secret_enc, min_severity, is_fallback, enabled)
@@ -227,11 +354,16 @@ pub async fn create(
     .bind(input.min_severity)
     .bind(input.is_fallback)
     .bind(input.enabled)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
-    publish(&state.db, &Event::Notifications).await?;
+    if let Some(siren) = &input.siren {
+        save_siren(&mut tx, id, siren).await?;
+    }
+    let channel = find(&mut *tx, id).await?;
+    publish(&mut *tx, &Event::Notifications).await?;
+    tx.commit().await?;
     tracing::info!(actor = %actor.id, channel = %id, "kanal notifikasi dibuat");
-    Ok((StatusCode::CREATED, Json(find(&state.db, id).await?)))
+    Ok((StatusCode::CREATED, Json(channel)))
 }
 
 /// Kunci baris kanal; kanal dari `.env` ditolak.
@@ -257,6 +389,14 @@ pub async fn update(
 ) -> ApiResult<Json<Channel>> {
     let mut tx = state.db.begin().await?;
     let (provider, has_secret) = editable(&mut tx, id).await?;
+    let unused = [
+        ("base_url", input.base_url.is_some()),
+        ("secret", input.secret.is_some()),
+        ("session", input.session.is_some()),
+        ("is_fallback", input.is_fallback == Some(true)),
+    ];
+    let unused = unused.iter().find(|field| field.1).map(|field| field.0);
+    check_siren(provider, input.siren.as_ref(), unused)?;
     let target = input
         .target
         .map(|raw| check_target(provider, &raw))
@@ -312,6 +452,9 @@ pub async fn update(
     .bind(input.enabled)
     .execute(&mut *tx)
     .await?;
+    if let Some(siren) = &input.siren {
+        save_siren(&mut tx, id, siren).await?;
+    }
     if input.enabled == Some(false) {
         channels::retire(&mut tx, &[id]).await?;
     }
@@ -347,6 +490,8 @@ pub enum Delivery {
     Sent,
     Failed,
     Dead,
+    /// Sengaja tidak dikirim; alasannya di `last_error`.
+    Skipped,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -472,11 +617,14 @@ pub async fn test(
     }
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO notification_outbox (channel_id, dedup_key, payload_json)
-         VALUES ($1, 'test:' || gen_random_uuid(),
-                 jsonb_build_object('text', 'Uji notifikasi NMS berhasil.'))
+         VALUES ($1, 'test:' || gen_random_uuid(), jsonb_build_object('text', $2::text))
          RETURNING id",
     )
     .bind(input.channel_id)
+    .bind(match channel.provider {
+        Provider::Shelly => "Uji sirine NMS.",
+        Provider::Waha | Provider::Telegram => "Uji notifikasi NMS berhasil.",
+    })
     .fetch_one(&mut *tx)
     .await?;
     let message = sqlx::query_as(select_message!("WHERE o.id = $1"))

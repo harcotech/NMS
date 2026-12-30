@@ -135,6 +135,29 @@ sudo docker compose exec worker nms-worker test-notify
 - WAHA adalah jalur tidak resmi, jadi nomornya bisa diblokir WhatsApp. Pakai nomor khusus, bukan nomor utama bisnis.
 - Dengan `http://`, API key lewat tanpa enkripsi. Pakai `https://` bila WAHA berada di luar jaringan sendiri.
 
+### Sirine
+
+NMS bisa membunyikan sirine listrik biasa lewat relay WiFi [Shelly](https://shelly-api-docs.shelly.cloud), langsung ke
+API lokalnya tanpa cloud. Relay mematikan sirine sendiri setelah waktunya habis, walau NMS atau VPN mati di tengah bunyi.
+
+1. Pastikan tegangan dan arus sirine di bawah batas relay. Pemasangan ke listrik PLN dikerjakan teknisi listrik.
+2. Sambungkan relay ke WiFi jaringan manajemen dan beri IP tetap. Jangan buka relay ke internet. NMS belum mendukung
+   relay yang memakai password, jadi batasi aksesnya lewat jaringan.
+3. Bila relay di balik VPN MikroTik, izinkan NMS menyalakannya. Ganti `192.168.10.50` dengan IP relay; aturan ini harus di
+   atas aturan `drop` milik NMS:
+
+   ```
+   /ip firewall filter add chain=forward action=accept in-interface=wg-nms src-address=10.99.10.1 dst-address=192.168.10.50 protocol=tcp dst-port=80 comment="NMS sirine" place-before=[find chain=forward action=drop in-interface=wg-nms]
+   ```
+
+4. Di menu **Notifikasi**, tambah kanal **Sirine (relay Shelly)**, lalu tekan **Uji**. Sirine berbunyi sekitar 3 detik.
+
+- Beberapa gangguan sekaligus dibunyikan sekali. Setelah berhenti, sirine diam minimal 60 detik.
+- Sirine tidak berbunyi saat pulih, selama maintenance, di jam tenang, atau untuk gangguan yang sudah ada sebelum
+  kanalnya disimpan. Yang dilewati tercatat di riwayat beserta alasannya.
+- Bila relay tidak terjangkau, NMS mengulang sekitar 10 menit lalu menyerah. **Sirine tidak berbunyi bila internet kantor
+  putus**, jadi jangan dipakai sebagai satu-satunya pemberitahuan.
+
 ### Layanan (website, port, dan ping)
 
 Menu **Layanan** memeriksa website, port TCP, dan ping dari server NMS, lalu mengirim `[DOWN]` dan `[UP]` ke grup yang
@@ -269,6 +292,7 @@ sudo docker compose up -d --wait
 
 - [ ] Uji ke switch asli: polling, port putus dan tersambung, redaman, trap, dan syslog.
 - [ ] Pesan uji masuk ke grup WhatsApp yang benar.
+- [ ] Bila memakai sirine: tombol **Uji** membunyikannya, lalu sirine berhenti sendiri.
 - [ ] `timedatectl` menunjukkan jam tersinkron, dan NTP aktif di switch.
 - [ ] `source_ip` di log adalah alamat switch, bukan alamat Docker atau router.
 - [ ] Dari internet hanya port 80, 443, SSH, dan UDP VPN yang terbuka; 162 dan 514 hanya di alamat VPN.
@@ -285,5 +309,5 @@ sudo docker compose up -d --wait
 
 `deploy/smoke/run.sh` membangun semua image dan menguji stack lengkap dengan simulator, memakai proyek serta volume
 sementara (`nms-smoke`) di port 18080 dan 18443. Data produksi tidak tersentuh. Yang diuji termasuk dua switch simulasi yang
-putus sampai pesannya tiba di gateway WhatsApp tiruan, layanan yang mati lalu hidup, dan database yang mati di tengah jalan. Tambahkan `beban` untuk
+putus sampai pesannya tiba di gateway WhatsApp tiruan dan relay sirine tiruan menyala, layanan yang mati lalu hidup, dan database yang mati di tengah jalan. Tambahkan `beban` untuk
 mengukur pencarian log dan banjir syslog; jumlah log diatur `LOG_ROWS` (bawaan 200.000). Jangan dijalankan di server produksi: port-nya sama.
