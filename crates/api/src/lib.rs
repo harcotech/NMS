@@ -15,6 +15,7 @@ mod maintenance;
 mod monitoring;
 mod netwatch;
 mod notifications;
+mod onus;
 mod optics;
 pub mod password;
 mod pops;
@@ -96,6 +97,7 @@ pub fn router(state: AppState, cors: CorsLayer) -> Router {
         .route("/links/{id}/events", get(links::events))
         .route("/logs", get(logs::list))
         .route("/optics", get(optics::list))
+        .route("/pons", get(onus::pons))
         .route(
             "/interfaces/{id}/optics",
             get(optics::get).patch(optics::set_limits),

@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -21,7 +22,11 @@ use uuid::Uuid;
 pub type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Clone, Default)]
-pub struct Mib(Arc<Mutex<BTreeMap<Vec<u32>, Value>>>);
+pub struct Mib(
+    Arc<Mutex<BTreeMap<Vec<u32>, Value>>>,
+    /// Tabel interface hanya dijawab lewat GETNEXT dan GETBULK, seperti sebagian OLT.
+    pub Arc<AtomicBool>,
+);
 
 impl Mib {
     /// Dua interface 1 Gbps; yang pertama punya counter 64-bit, yang kedua hanya 32-bit.
@@ -88,9 +93,12 @@ impl MibHandler for Mib {
         _: &'a RequestContext,
         oid: &'a Oid,
     ) -> BoxFuture<'a, HandlerResult<GetResult>> {
+        let walk_only =
+            self.1.load(Ordering::Relaxed) && oid.as_ref().starts_with(&[1, 3, 6, 1, 2, 1, 2, 2]);
         let map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let found = map
             .get(oid.as_ref())
+            .filter(|_| !walk_only)
             .cloned()
             .map_or(GetResult::NoSuchObject, GetResult::Value);
         Box::pin(async { Ok(found) })

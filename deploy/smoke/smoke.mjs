@@ -179,6 +179,12 @@ await step('CPU dan RAM terbaca, dan batasnya memicu alert', async () => {
   await until('CPU terbaca', 90, async () => (await simulator()).health.cpu_percent !== null)
 })
 
+await step('perangkat biasa tidak dianggap OLT', async () => {
+  const { status, body } = await call('GET', '/pons')
+  assert.equal(status, 200)
+  assert.deepEqual(body, [])
+})
+
 await step('jalur antar dua switch terpantau', async () => {
   const added = async (path, body) => {
     const reply = await call('POST', path, body)

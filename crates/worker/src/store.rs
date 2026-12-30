@@ -13,17 +13,18 @@ use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::onus;
 use crate::outbox;
 use crate::poll::{DeviceState, Reading, Target};
 use crate::rate::{self, Previous, Rates};
 use crate::rules::{self, Rules, Verdict};
 
-struct NewAlert {
-    interface_id: Option<Uuid>,
-    rule: &'static str,
-    severity: String,
-    message: String,
-    key: String,
+pub(crate) struct NewAlert {
+    pub interface_id: Option<Uuid>,
+    pub rule: &'static str,
+    pub severity: String,
+    pub message: String,
+    pub key: String,
 }
 
 /// Kunci perangkat dan kembalikan status serta jumlah kegagalannya. Kosong bila perangkat diubah, dimatikan,
@@ -136,6 +137,7 @@ pub async fn save(
         interfaces: Some(mut samples),
         status_at,
         optics,
+        onus,
         ..
     }) = reading
     {
@@ -153,6 +155,11 @@ pub async fn save(
             started,
         )
         .await?;
+        // Sesudah port disimpan: status port PON-nya ikut dinilai.
+        if let Some(onus) = onus {
+            alerts_changed |=
+                onus::save(&mut tx, target, rules, &onus, system.uptime_cs, started).await?;
+        }
         if let Some(optics) = optics {
             alerts_changed |= save_optics(&mut tx, target, zone, &optics, started).await?;
         }
@@ -312,7 +319,7 @@ async fn average_cpu(
 }
 
 /// Alert yang kondisinya masih berlangsung tidak dibuat dua kali (indeks unik `dedup_key`).
-async fn raise(
+pub(crate) async fn raise(
     tx: &mut PgConnection,
     device: Uuid,
     alerts: Vec<NewAlert>,
@@ -774,7 +781,7 @@ async fn is_replaced(tx: &mut PgConnection, port: Uuid) -> Result<bool, sqlx::Er
     .await
 }
 
-async fn resolve(tx: &mut PgConnection, key: &str) -> Result<bool, sqlx::Error> {
+pub(crate) async fn resolve(tx: &mut PgConnection, key: &str) -> Result<bool, sqlx::Error> {
     let resolved = sqlx::query(
         "UPDATE alerts SET status = 'resolved', resolved_at = now()
          WHERE dedup_key = $1 AND status <> 'resolved'",

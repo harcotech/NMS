@@ -13,6 +13,17 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.7.0',
+    date: '30 Des 2026',
+    title: 'Pemantauan OLT dan ONU',
+    features: [
+      'Port PON dan uplink OLT dipantau seperti port switch: status, trafik, dan alert saat putus.',
+      'ONU pelanggan tidak lagi dianggap port, jadi modem yang dimatikan tidak mengirim alert.',
+      'Alert ke grup saat 5 ONU atau lebih di satu PON putus bersamaan.',
+      'Halaman perangkat dan dashboard teknisi menampilkan ONU yang online dan offline per PON.',
+    ],
+  },
+  {
     version: 'v1.6.0',
     date: '30 Des 2026',
     title: 'CPU, RAM, dan suhu perangkat',

@@ -120,6 +120,7 @@ fn technician_may(method: &Method, path: &str) -> bool {
                 | "/api/v1/links"
                 | "/api/v1/alerts"
                 | "/api/v1/optics"
+                | "/api/v1/pons"
                 | "/api/v1/devices/{id}/interfaces"
         ) | ("POST", "/api/v1/auth/ws-ticket")
     )

@@ -4,6 +4,7 @@ pub mod gateway;
 pub mod host;
 pub mod netwatch;
 pub mod notify;
+pub mod onus;
 pub mod outbox;
 pub mod poll;
 pub mod probes;

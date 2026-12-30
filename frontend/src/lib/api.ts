@@ -218,6 +218,21 @@ export interface BoardDevice {
   health: DeviceHealth
 }
 
+/** ONU di satu port PON. Juga dibaca teknisi. */
+export interface Pon {
+  device_id: string
+  device_name: string
+  /** Selain `up`, isinya keadaan terakhir yang terbaca. */
+  device_status: DeviceStatus
+  name: string
+  interface_id: string | null
+  oper_status: number | null
+  total: number
+  online: number
+  /** `since` kosong: sudah offline sejak pertama dipantau. */
+  offline: { number: number; since: string | null }[]
+}
+
 /** Nilai `null` berarti tidak dilaporkan perangkat. */
 export interface OpticsSnapshot {
   status: OpticalStatus

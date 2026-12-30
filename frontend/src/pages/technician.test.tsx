@@ -10,7 +10,7 @@ import { useAuth } from '@/lib/auth'
 /** Sama dengan `technician_may` di server. */
 const ALLOWED = [
   /^get \/dashboard\/(summary|devices)$/,
-  /^get \/(links|alerts|optics)$/,
+  /^get \/(links|alerts|optics|pons)$/,
   /^get \/devices\/[^/]+\/interfaces$/,
   /^post \/auth\/(ws-ticket|refresh)$/,
 ]
@@ -52,6 +52,19 @@ const DATA: Record<string, unknown> = {
         memory_limit: 90,
         temperature_limit: 80,
       },
+    },
+  ],
+  '/pons': [
+    {
+      device_id: 'd2',
+      device_name: 'olt-pusat',
+      device_status: 'up',
+      name: 'EPON0/1',
+      interface_id: null,
+      oper_status: null,
+      total: 16,
+      online: 15,
+      offline: [{ number: 7, since: null }],
     },
   ],
   '/links': {
@@ -110,6 +123,7 @@ it('teknisi hanya mendapat dashboard, tanpa menu atau tombol pengaturan', async 
   await userEvent.click(await screen.findByRole('button', { name: /sw-pamah/ }))
   expect(await screen.findByText('ether7')).toBeTruthy()
   expect(await screen.findByText('Pamah - Mahadir')).toBeTruthy()
+  expect(await screen.findByText('1 ONU offline')).toBeTruthy()
 
   expect(screen.queryAllByRole('link')).toEqual([])
   expect(screen.queryByRole('navigation')).toBeNull()

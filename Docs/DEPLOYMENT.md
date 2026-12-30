@@ -238,6 +238,24 @@ diperiksa oleh router: MikroTik mengeceknya dengan Netwatch, lalu NMS membaca ha
 - Suhu yang dipakai adalah sensor terpanas di luar modul SFP.
 - Perangkat yang tidak menjawab tabel ini dicoba lagi 5 menit kemudian; status dan trafiknya tetap dibaca di setiap polling.
 
+### OLT dan ONU
+
+OLT ditambahkan di menu Perangkat seperti switch, memakai SNMP. Belum pernah diuji ke OLT sungguhan; susunan datanya
+mengikuti rekaman dan catatan dari perangkat lain.
+
+- **Port PON dan uplink** dipantau seperti port switch: status, trafik, dan alert saat putus.
+- **ONU** tidak dianggap port. Jumlah yang online dan daftar yang offline tampil per PON di halaman perangkat dan dashboard
+  teknisi. Satu ONU yang putus tidak dikabarkan.
+- **Alert ke grup** terkirim bila 5 ONU atau lebih di satu PON putus dalam 3 menit, atau semua ONU di PON itu (sedikitnya 2).
+  Selesai setelah sebagian besar kembali. Bila port PON-nya sendiri putus, hanya alert port yang dikirim.
+- Setelah OLT menyala ulang, ONU diberi 10 menit untuk mendaftar lagi sebelum dianggap putus.
+
+| Merek | Yang terbaca |
+|---|---|
+| Vsol EPON | ONU dikenali dari nama interface, mis. `EPON0/1:3` |
+| Hioso EPON | ONU dari tabel Hioso (HA7302). HA7304 dilaporkan tidak menyediakannya, jadi hanya port PON dan uplink. Community paling panjang 15 karakter |
+| Tenda TES7001 | Dilaporkan tidak punya SNMP. Pakai cek ping di menu Layanan, dan pantau port router atau switch yang tersambung ke OLT |
+
 ### VPN ke jaringan switch
 
 Dipakai bila switch hanya punya IP lokal. Router di tiap site menghubungi server, jadi site tidak butuh IP publik.

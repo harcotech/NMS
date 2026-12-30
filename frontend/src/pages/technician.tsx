@@ -4,6 +4,7 @@ import { type ReactNode, useState } from 'react'
 
 import { Brand, ThemeToggle } from '@/components/brand'
 import { HealthFigures } from '@/components/health-figures'
+import { PonPanel } from '@/components/pon-panel'
 import { EmptyState, InlineError, QueryView } from '@/components/states'
 import { DeviceBadge, LinkBadge, MaintenanceBadge, OpticalBadge, PathBadge, SeverityBadge } from '@/components/status'
 import { Button } from '@/components/ui/button'
@@ -55,6 +56,7 @@ export function TechnicianPage() {
         </QueryView>
         <Troubles />
         <Links optics={optics.data} />
+        <PonPanel />
         <Devices />
         <Section title="Redaman SFP">
           <QueryView query={optics}>{(ports) => <Optics ports={ports} />}</QueryView>

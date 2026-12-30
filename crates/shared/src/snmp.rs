@@ -2,6 +2,7 @@
 
 pub mod health;
 pub mod netwatch;
+pub mod onu;
 pub mod optics;
 pub mod probe;
 mod table;
@@ -14,6 +15,8 @@ use std::time::Duration;
 use async_snmp::{Auth, Client, Oid, RejectionReason, Retry, UsmConfig, Value, WalkOptions, oid};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
+
+use onu::Onu;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
@@ -171,6 +174,18 @@ pub struct InterfaceSample {
     pub tx_discards: Option<u32>,
 }
 
+/// Nama yang ditampilkan untuk satu interface.
+pub fn port_label(sample: &InterfaceSample) -> Option<&str> {
+    sample.name.as_deref().or(sample.descr.as_deref())
+}
+
+/// Isi IF-MIB, dengan ONU pelanggan dipisahkan dari port.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Interfaces {
+    pub ports: Vec<InterfaceSample>,
+    pub onus: Vec<Onu>,
+}
+
 /// Uji koneksi dan kredensial sekali jalan.
 pub async fn probe(
     host: &str,
@@ -190,6 +205,8 @@ pub struct Session {
     client: Client,
 }
 
+/// `ifOperStatus` up.
+pub const UP: i16 = 1;
 /// `ifOperStatus` notPresent.
 pub const NOT_PRESENT: i16 = 6;
 const MAX_REPETITIONS: u32 = 25;
@@ -278,6 +295,39 @@ impl Session {
             .collect())
     }
 
+    /// Seperti `column`, tetapi hanya untuk ifIndex yang disebut. OLT bisa punya ribuan ONU di tabel yang sama,
+    /// dan membaca semuanya melebihi waktu polling.
+    async fn cells(
+        &self,
+        table: &Oid,
+        column: u32,
+        only: Option<&[i32]>,
+    ) -> Result<BTreeMap<i32, Value>, SnmpError> {
+        let Some(ports) = only else {
+            return self.column(table, column).await;
+        };
+        let root = table.child(column);
+        let wanted: Vec<Oid> = ports.iter().map(|p| root.child(p.unsigned_abs())).collect();
+        let response = self.client.get_many(&wanted).await?;
+        let found: BTreeMap<i32, Value> = ports
+            .iter()
+            .zip(&wanted)
+            .filter_map(|(port, oid)| {
+                let cell = response.varbinds.iter().find(|vb| vb.oid == *oid)?;
+                let missing = matches!(
+                    cell.value,
+                    Value::NoSuchObject | Value::NoSuchInstance | Value::EndOfMibView
+                );
+                (!missing).then(|| (*port, cell.value.clone()))
+            })
+            .collect();
+        // Sebagian OLT hanya menjawab tabel ini lewat GETBULK.
+        if found.is_empty() {
+            return self.column(table, column).await;
+        }
+        Ok(found)
+    }
+
     /// Status port tertentu saja, sebagai (ifIndex, admin, oper). Jauh lebih cepat daripada membaca seluruh tabel.
     /// Port yang sudah tidak ada di perangkat dilaporkan `NOT_PRESENT`.
     pub async fn port_status(
@@ -311,40 +361,62 @@ impl Session {
     }
 
     /// IF-MIB. Counter 64-bit diutamakan, 32-bit hanya untuk interface yang tidak memilikinya.
-    pub async fn interfaces(&self) -> Result<Vec<InterfaceSample>, SnmpError> {
+    pub async fn interfaces(&self) -> Result<Interfaces, SnmpError> {
         let if_table = oid!(1, 3, 6, 1, 2, 1, 2, 2, 1);
         let if_x_table = oid!(1, 3, 6, 1, 2, 1, 31, 1, 1, 1);
         // Counter octet dibaca lebih dulu supaya jarak antar-sampel konsisten.
         let hc_in = self.column(&if_x_table, 6).await?;
         let hc_out = self.column(&if_x_table, 10).await?;
         let descr = self.column(&if_table, 2).await?;
-        let complete = |hc: &BTreeMap<i32, Value>| descr.keys().all(|i| hc.contains_key(i));
+        let name = self.column(&if_x_table, 1).await?;
+        let label = |index| text(name.get(index)).or_else(|| text(descr.get(index)));
+        let (onus, ports): (Vec<_>, Vec<_>) = descr
+            .keys()
+            .map(|index| (*index, label(index)))
+            .partition(|(_, label)| label.as_deref().and_then(onu::split).is_some());
+        let indexes: Vec<i32> = ports.iter().map(|(index, _)| *index).collect();
+        let only = (!onus.is_empty()).then_some(indexes.as_slice());
+        let complete = |hc: &BTreeMap<i32, Value>| indexes.iter().all(|i| hc.contains_key(i));
         let (low_in, low_out) = if complete(&hc_in) && complete(&hc_out) {
             (BTreeMap::new(), BTreeMap::new())
         } else {
             (
-                self.column(&if_table, 10).await?,
-                self.column(&if_table, 16).await?,
+                self.cells(&if_table, 10, only).await?,
+                self.cells(&if_table, 16, only).await?,
             )
         };
-        let speed = self.column(&if_table, 5).await?;
-        let mac = self.column(&if_table, 6).await?;
-        let admin = self.column(&if_table, 7).await?;
+        let speed = self.cells(&if_table, 5, only).await?;
+        let mac = self.cells(&if_table, 6, only).await?;
+        let admin = self.cells(&if_table, 7, only).await?;
         let oper = self.column(&if_table, 8).await?;
-        let rx_discards = self.column(&if_table, 13).await?;
-        let rx_errors = self.column(&if_table, 14).await?;
-        let tx_discards = self.column(&if_table, 19).await?;
-        let tx_errors = self.column(&if_table, 20).await?;
-        let name = self.column(&if_x_table, 1).await?;
-        let high_speed = self.column(&if_x_table, 15).await?;
-        let alias = self.column(&if_x_table, 18).await?;
+        let rx_discards = self.cells(&if_table, 13, only).await?;
+        let rx_errors = self.cells(&if_table, 14, only).await?;
+        let tx_discards = self.cells(&if_table, 19, only).await?;
+        let tx_errors = self.cells(&if_table, 20, only).await?;
+        let high_speed = self.cells(&if_x_table, 15, only).await?;
+        let alias = self.cells(&if_x_table, 18, only).await?;
 
-        Ok(descr
+        let onus = onus
             .iter()
-            .map(|(index, descr)| InterfaceSample {
+            .filter_map(|(index, label)| {
+                let (pon, number) = onu::split(label.as_deref()?)?;
+                let port = ports
+                    .iter()
+                    .find(|(_, label)| label.as_deref() == Some(pon));
+                Some(Onu {
+                    pon: pon.to_owned(),
+                    number,
+                    online: status(oper.get(index)) == Some(UP),
+                    port: port.map(|(index, _)| *index),
+                })
+            })
+            .collect();
+        let ports = indexes
+            .iter()
+            .map(|index| InterfaceSample {
                 index: *index,
                 name: text(name.get(index)),
-                descr: text(Some(descr)),
+                descr: text(descr.get(index)),
                 alias: text(alias.get(index)),
                 mac: mac
                     .get(index)
@@ -360,7 +432,8 @@ impl Session {
                 rx_discards: unsigned(rx_discards.get(index)),
                 tx_discards: unsigned(tx_discards.get(index)),
             })
-            .collect())
+            .collect();
+        Ok(Interfaces { ports, onus })
     }
 }
 

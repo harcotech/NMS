@@ -39,6 +39,9 @@ pub async fn prune(db: &PgPool, days: u16) -> Result<u64, sqlx::Error> {
                            WHERE later.link_id = e.link_id AND (later.at, later.id) > (e.at, e.id)
                              AND later.at < now() - make_interval(days => $1))
              LIMIT $2)",
+        // ONU yang sudah lama tidak dicantumkan OLT-nya, mis. pelanggan yang berhenti.
+        "DELETE FROM onus WHERE (device_id, pon, number) IN (SELECT device_id, pon, number FROM onus
+             WHERE NOT is_online AND seen_at < now() - make_interval(days => $1) LIMIT $2)",
         "DELETE FROM service_checks WHERE id IN (SELECT id FROM service_checks
              WHERE checked_at < now() - make_interval(days => $1) LIMIT $2)",
         // Ringkasan per jam kecil dan dipakai untuk uptime 30 hari, jadi disimpan minimal setahun lebih.

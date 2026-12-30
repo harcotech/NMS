@@ -559,6 +559,9 @@ async fn retention_covers_every_growing_table(db: PgPool) -> AnyResult<()> {
                                           sent_at)
          SELECT c.id, status || at, '{}', status, at, CASE WHEN status = 'sent' THEN at END
          FROM ages, notification_channels c, unnest(ARRAY['sent', 'skipped']) status;
+         INSERT INTO onus (device_id, pon, number, is_online, was_online, seen_at)
+         SELECT d.id, 'EPON0/1', row_number() OVER (), false, false, at
+         FROM ages, (SELECT id FROM devices LIMIT 1) d;
          INSERT INTO services (name, kind, target) VALUES ('s', 'ping', 'a');
          INSERT INTO service_checks (service_id, checked_at, ok)
          SELECT s.id, at, true FROM ages, services s;
@@ -570,7 +573,7 @@ async fn retention_covers_every_growing_table(db: PgPool) -> AnyResult<()> {
     .await?;
     // Ringkasan per jam layanan disimpan lebih lama: hanya yang lewat 400 hari dihapus. Keadaan terakhir jalur
     // sebelum batas juga disimpan.
-    assert_eq!(retention::prune(&db, 30).await?, 7 * 2 + 1 + 1);
+    assert_eq!(retention::prune(&db, 30).await?, 8 * 2 + 1 + 1);
     assert_eq!(retention::prune(&db, 30).await?, 0);
     let kept: Vec<i32> = sqlx::query_scalar(
         "SELECT extract(day FROM now() - at)::int FROM network_link_events ORDER BY at DESC",

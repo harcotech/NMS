@@ -38,6 +38,7 @@ async fn technicians_only_reach_the_dashboard(db: PgPool) -> TestResult {
         "/links?limit=200",
         "/alerts?status=active",
         "/optics",
+        "/pons",
         &interfaces,
     ] {
         let reply = app.call("GET", path, &token, None).await?;

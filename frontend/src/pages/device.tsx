@@ -11,6 +11,7 @@ import { BAD, DeviceBadge, GOOD, LinkBadge, MaintenanceBadge, OpticalBadge } fro
 import { HealthCards } from '@/components/health-card'
 import { MaintenanceButton } from '@/components/maintenance'
 import { OpticsCard } from '@/components/optics-card'
+import { PonPanel } from '@/components/pon-panel'
 import { TimeBar } from '@/components/time-bar'
 import { TrafficChart } from '@/components/traffic-chart'
 import { Button } from '@/components/ui/button'
@@ -177,6 +178,7 @@ function Measurements({ device }: { device: Device }) {
     <>
       {device.last_seen_at && <TimeBar time={time} />}
       <HealthCards device={device} time={time} />
+      <PonPanel deviceId={device.id} />
       <Interfaces device={device} time={time} />
     </>
   )

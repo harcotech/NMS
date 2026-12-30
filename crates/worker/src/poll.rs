@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use nms_shared::crypto::SecretCipher;
 use nms_shared::snmp::health::{Health, Heat};
+use nms_shared::snmp::onu::Onu;
 use nms_shared::snmp::optics::Optics;
 use nms_shared::snmp::{InterfaceSample, Policy, Session, SnmpError, SystemInfo};
 use nms_shared::timezone::AppTimezone;
@@ -25,6 +26,7 @@ const INTERFACES_DEADLINE: Duration = Duration::from_secs(60);
 /// Redaman berubah pelan, dan tabel sensornya bisa besar.
 const OPTICS_EVERY: Duration = Duration::from_secs(300);
 const OPTICS_SLACK: Duration = Duration::from_secs(30);
+const ONUS_DEADLINE: Duration = Duration::from_secs(15);
 const HEALTH_DEADLINE: Duration = Duration::from_secs(10);
 /// Perangkat yang tidak menjawab tabel CPU dan RAM tidak ditanya di setiap polling, supaya jatah waktunya tidak habis.
 const HEALTH_RETRY: Duration = Duration::from_secs(300);
@@ -112,6 +114,8 @@ pub struct Reading {
     pub system: SystemInfo,
     /// `None`: perangkat menjawab, tetapi tabel interface-nya gagal dibaca.
     pub interfaces: Option<Vec<InterfaceSample>>,
+    /// `None`: gagal dibaca. Kosong: perangkat ini tidak melaporkan ONU.
+    pub onus: Option<Vec<Onu>>,
     /// Sebelum tabel interface mulai dibaca.
     pub status_at: OffsetDateTime,
     /// `None`: belum waktunya dibaca, atau gagal.
@@ -187,6 +191,16 @@ impl Poller {
             .await
             .ok();
         let object_id = system.object_id.as_deref();
+        let (interfaces, onus) = match interfaces {
+            Some(read) if read.onus.is_empty() => {
+                let limit = ONUS_DEADLINE.min(left(85));
+                let work = session.vendor_onus(object_id, &read.ports);
+                let onus = bounded(target.id, "data ONU", limit, work).await.ok();
+                (Some(read.ports), onus)
+            }
+            Some(read) => (Some(read.ports), Some(read.onus)),
+            None => (None, None),
+        };
         let mut health = None;
         if state.health_retry.is_none_or(|retry| retry <= at) {
             let limit = HEALTH_DEADLINE.min(left(90));
@@ -224,6 +238,7 @@ impl Poller {
             rtt,
             system,
             interfaces,
+            onus,
             status_at,
             optics,
             health,

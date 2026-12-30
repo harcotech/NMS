@@ -13,12 +13,15 @@ pub const INTERFACE_ERRORS: &str = "interface_errors";
 pub const HIGH_CPU: &str = "high_cpu";
 pub const HIGH_MEMORY: &str = "high_memory";
 pub const HIGH_TEMPERATURE: &str = "high_temperature";
+pub const ONU_DROP: &str = "onu_drop";
 
 /// Alert baru selesai setelah nilainya turun di bawah 90% ambang, supaya tidak bolak-balik.
 const CLEAR_RATIO: f64 = 0.9;
 const DEFAULT_FAILURES: i32 = 3;
 /// CPU dinilai dari rata-ratanya, supaya lonjakan sesaat, mis. saat backup atau speedtest, tidak dikabarkan.
 const CPU_WINDOW: Duration = Duration::from_secs(300);
+/// OLT tidak selalu mencatat semua ONU putus pada saat yang sama.
+const ONU_WINDOW: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Rule {
@@ -91,6 +94,39 @@ pub fn level(value: Option<f64>, threshold: Option<f64>) -> Verdict {
         (Some(v), Some(t)) if v >= t * CLEAR_RATIO => Verdict::Keep,
         _ => Verdict::Clear,
     }
+}
+
+/// ONU yang putus di satu PON.
+#[derive(Debug, Clone, Copy)]
+pub struct Drops {
+    /// Baru putus di pembacaan ini.
+    pub fresh: i64,
+    /// Putus dalam `onu_window` terakhir, termasuk yang baru.
+    pub recent: i64,
+    /// Putus di sekitar waktu alert yang masih terbuka, dan belum kembali.
+    pub affected: i64,
+    pub online: i64,
+}
+
+/// PON kecil yang kehilangan semua ONU-nya juga dikabarkan, walau jumlahnya di bawah batas.
+/// Selesai setelah sebagian besar kembali; sisanya biasanya modem yang memang dimatikan.
+pub fn onu_drop(drops: &Drops, limit: Option<f64>) -> Verdict {
+    let Some(limit) = limit else {
+        return Verdict::Clear;
+    };
+    let all_gone = drops.online == 0;
+    if drops.fresh > 0 && (drops.recent as f64 >= limit || all_gone && drops.recent > 1) {
+        Verdict::Raise
+    } else if drops.affected > 0 && (all_gone || drops.affected as f64 * 2.0 >= limit) {
+        Verdict::Keep
+    } else {
+        Verdict::Clear
+    }
+}
+
+/// Rentang yang dianggap bersamaan: sedikitnya dua pembacaan.
+pub fn onu_window(interval: Duration) -> Duration {
+    ONU_WINDOW.max(interval * 2)
 }
 
 /// Rentang rata-rata CPU untuk satu interval polling: sedikitnya dua sampel.
@@ -203,5 +239,40 @@ mod tests {
         assert_eq!(link(None, Some(1), Some(2)), Verdict::Keep);
         assert_eq!(link(Some(2), Some(1), Some(1)), Verdict::Clear);
         assert_eq!(link(Some(1), Some(2), Some(2)), Verdict::Clear);
+    }
+
+    #[test]
+    fn many_onus_must_drop_together() {
+        let judge = |fresh, recent, affected, online| {
+            let drops = Drops {
+                fresh,
+                recent,
+                affected,
+                online,
+            };
+            onu_drop(&drops, Some(5.0))
+        };
+        // Satu per satu, seperti modem yang dimatikan pelanggannya.
+        assert_eq!(judge(1, 1, 0, 20), Verdict::Clear);
+        assert_eq!(judge(1, 4, 0, 20), Verdict::Clear);
+        assert_eq!(judge(4, 5, 0, 20), Verdict::Raise);
+        // Tidak ada yang baru putus: alert yang ditutup pengguna tidak dibuka lagi.
+        assert_eq!(judge(0, 5, 0, 20), Verdict::Clear);
+        // PON kecil yang mati seluruhnya, tetapi bukan PON berisi satu ONU.
+        assert_eq!(judge(2, 2, 0, 0), Verdict::Raise);
+        assert_eq!(judge(1, 1, 0, 0), Verdict::Clear);
+        // Menunggu sebagian besar kembali.
+        assert_eq!(judge(0, 0, 3, 18), Verdict::Keep);
+        assert_eq!(judge(0, 0, 2, 19), Verdict::Clear);
+        assert_eq!(judge(0, 0, 2, 0), Verdict::Keep);
+        let off = Drops {
+            fresh: 9,
+            recent: 9,
+            affected: 9,
+            online: 0,
+        };
+        assert_eq!(onu_drop(&off, None), Verdict::Clear);
+        assert_eq!(onu_window(Duration::from_secs(60)), ONU_WINDOW);
+        assert_eq!(onu_window(Duration::from_secs(300)).as_secs(), 600);
     }
 }

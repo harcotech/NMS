@@ -10,7 +10,7 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
   semua sesi user itu, jadi klien tidak boleh menukar token yang sama secara bersamaan.
 - Role: `technician` (hanya dashboard teknisi), `viewer` (melihat), `operator` (mengelola pemantauan dan alert), `admin` (semua).
 - `technician` hanya diterima di `GET /auth/me`, `POST /auth/ws-ticket`, `GET /dashboard/summary`, `GET /dashboard/devices`,
-  `GET /links`, `GET /alerts`, `GET /optics`, dan `GET /devices/{id}/interfaces`. Selain itu 403, walau tertulis "semua" di bawah.
+  `GET /links`, `GET /alerts`, `GET /optics`, `GET /pons`, dan `GET /devices/{id}/interfaces`. Selain itu 403, walau tertulis "semua" di bawah.
 
 | Endpoint | Role | Keterangan |
 | --- | --- | --- |
@@ -47,6 +47,7 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `GET /interfaces/{id}/metrics` | semua | trafik, error, discard |
 | `GET /interfaces/{id}/optics` | semua | keadaan SFP terakhir di `snapshot`, dan tren redaman |
 | `PATCH /interfaces/{id}/optics` | operator | `{rx_warn_low_dbm?, rx_crit_low_dbm?}` dalam dBm, `null` mematikan; 409 bila port belum pernah melaporkan SFP |
+| `GET /pons` | semua | ONU per port PON di OLT aktif, yang paling banyak offline lebih dulu: `online`, `total`, dan daftar `offline` (`number`, `since`; `null` bila sudah offline sejak pertama dipantau); `device_id`. Saat `device_status` bukan `up`, isinya keadaan terakhir yang terbaca. ONU tidak muncul di `/devices/{id}/interfaces` |
 | `GET /optics` | semua | semua port ber-SFP yang dipantau di perangkat aktif, yang bermasalah lebih dulu; `status`, `pop_id`, `search`, `limit`, `offset` |
 | `GET /logs` | semua | log semua perangkat, lihat Log |
 | `GET /dashboard/summary` | semua | lihat Ringkasan dashboard |
