@@ -47,6 +47,8 @@ export interface Palette {
   /** Warna seri berformat `#rrggbb`. */
   rx: string
   tx: string
+  /** Untuk grafik dengan banyak garis. */
+  lines: string[]
   text: string
   muted: string
   border: string
@@ -72,6 +74,7 @@ export function seriesOption({
   outages = [],
   palette,
   mirror = false,
+  compact = false,
 }: {
   points: ChartPoint[]
   domain: [number, number]
@@ -83,6 +86,8 @@ export function seriesOption({
   palette: Palette
   /** RX ke atas dan TX ke bawah garis nol. Hanya untuk nilai yang tidak pernah negatif. */
   mirror?: boolean
+  /** Tanpa slider zoom, untuk panel kecil. */
+  compact?: boolean
 }): ChartOption {
   const [low, high] = look.floating ? bounds(points, limits) : [mirror ? undefined : 0, look.max]
   const format = mirror ? (value: number | null) => look.format(value == null ? null : Math.abs(value)) : look.format
@@ -158,13 +163,39 @@ export function seriesOption({
       ]),
     ],
   }
+  return {
+    ...frame({ domain, days, format, low, high, legend: look.names.tx !== undefined, palette, compact }),
+    series: look.names.tx === undefined ? [rx] : [rx, line('tx')],
+  }
+}
+
+/** Sumbu, tooltip, dan zoom yang sama untuk semua grafik waktu. */
+export function frame({
+  domain,
+  days,
+  format,
+  low,
+  high,
+  legend,
+  palette,
+  compact,
+}: {
+  domain: [number, number]
+  days: boolean
+  format: Look['format']
+  low: number | undefined
+  high: number | undefined
+  legend: boolean
+  palette: Palette
+  compact: boolean
+}): ChartOption {
   const axisLabel = { color: palette.muted, fontSize: 12 }
   return {
     animation: false,
     textStyle: { fontFamily: palette.font },
-    grid: { top: 36, right: 24, bottom: 84, left: 76 },
+    grid: { top: legend ? 36 : 12, right: compact ? 12 : 24, bottom: compact ? 28 : 84, left: compact ? 68 : 76 },
     legend: {
-      show: look.names.tx !== undefined,
+      show: legend,
       top: 0,
       left: 0,
       icon: 'roundRect',
@@ -229,23 +260,75 @@ export function seriesOption({
         moveOnMouseWheel: false,
         preventDefaultMouseMove: false,
       },
-      {
-        id: 'slider',
-        type: 'slider',
-        filterMode: 'none',
-        height: 24,
-        bottom: 8,
-        borderColor: palette.border,
-        fillerColor: `${palette.rx}22`,
-        dataBackground: { lineStyle: { color: palette.muted, opacity: 0.5 }, areaStyle: { color: palette.muted, opacity: 0.1 } },
-        selectedDataBackground: { lineStyle: { color: palette.rx }, areaStyle: { color: palette.rx, opacity: 0.1 } },
-        handleStyle: { color: palette.surface, borderColor: palette.muted },
-        moveHandleStyle: { color: palette.muted, opacity: 0.4 },
-        textStyle: { color: palette.text, fontSize: 11 },
-        labelFormatter: (time: number) => dateTime(time),
-      },
+      ...(compact ? [] : [slider(palette)]),
     ],
-    series: look.names.tx === undefined ? [rx] : [rx, line('tx')],
+  }
+}
+
+function slider(palette: Palette): DataZoomComponentOption {
+  return {
+    id: 'slider',
+    type: 'slider',
+    filterMode: 'none',
+    height: 24,
+    bottom: 8,
+    borderColor: palette.border,
+    fillerColor: `${palette.rx}22`,
+    dataBackground: { lineStyle: { color: palette.muted, opacity: 0.5 }, areaStyle: { color: palette.muted, opacity: 0.1 } },
+    selectedDataBackground: { lineStyle: { color: palette.rx }, areaStyle: { color: palette.rx, opacity: 0.1 } },
+    handleStyle: { color: palette.surface, borderColor: palette.muted },
+    moveHandleStyle: { color: palette.muted, opacity: 0.4 },
+    textStyle: { color: palette.text, fontSize: 11 },
+    labelFormatter: (time: number) => dateTime(time),
+  }
+}
+
+export interface Line {
+  id: string
+  name: string
+  /** Urutan warna di `Palette.lines`; tanpa ini memakai warna teks. */
+  slot?: number
+  /** Nilainya di `rx`. */
+  points: ChartPoint[]
+}
+
+/** Banyak garis dengan satuan yang sama, mis. waktu respons semua layanan. */
+export function linesOption({
+  lines,
+  domain,
+  days,
+  format,
+  palette,
+}: {
+  lines: Line[]
+  domain: [number, number]
+  days: boolean
+  format: Look['format']
+  palette: Palette
+}): ChartOption {
+  return {
+    ...frame({ domain, days, format, low: 0, high: undefined, legend: false, palette, compact: true }),
+    series: lines.map(({ id, name, slot, points }): LineSeriesOption => {
+      const color = (slot === undefined ? undefined : palette.lines[slot]) ?? palette.text
+      return {
+        id,
+        type: 'line',
+        name,
+        color,
+        connectNulls: false,
+        sampling: 'lttb',
+        lineStyle: { width: 2, color },
+        showAllSymbol: true,
+        symbol: 'circle',
+        symbolSize: 8,
+        itemStyle: { color, opacity: 0 },
+        emphasis: { scale: false, itemStyle: { color, opacity: 1 }, lineStyle: { width: 2 } },
+        data: points.map((point, index) => ({
+          value: [point.time, point.rx] as [number, number],
+          ...(isolated(points, index, 'rx') && { itemStyle: { color, opacity: 1 } }),
+        })),
+      }
+    }),
   }
 }
 
@@ -255,7 +338,13 @@ interface Item {
   value?: unknown
 }
 
-/** Semua teks di sini milik aplikasi sendiri, bukan dari perangkat, jadi aman sebagai HTML. */
+const ENTITY: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
+
+/** Tooltip ECharts berupa HTML, sedangkan nama layanan diketik pengguna. */
+function escaped(text: string): string {
+  return text.replaceAll(/[&<>"']/g, (char) => ENTITY[char] ?? char)
+}
+
 function tooltip(items: Item[], format: Look['format']): string {
   if (items.length === 0) return ''
   const at = (item: Item | undefined, index: number): unknown =>
@@ -263,7 +352,7 @@ function tooltip(items: Item[], format: Look['format']): string {
   const rows = items.map((item) => {
     const value = at(item, 1)
     const mark = `<span style="display:inline-block;width:12px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px;background:${String(item.color)}"></span>`
-    return `<div style="display:flex;justify-content:space-between;gap:16px"><span>${mark}${item.seriesName ?? ''}</span><b>${format(typeof value === 'number' ? value : null)}</b></div>`
+    return `<div style="display:flex;justify-content:space-between;gap:16px"><span>${mark}${escaped(item.seriesName ?? '')}</span><b>${format(typeof value === 'number' ? value : null)}</b></div>`
   })
   return `<div style="margin-bottom:4px">${stamp(Number(at(items[0], 0)))}</div>${rows.join('')}`
 }

@@ -25,7 +25,7 @@ export function OpticsGauges() {
           <h2>Redaman SFP (RX)</h2>
         </CardTitle>
       </CardHeader>
-      <CardContent>
+      <CardContent className="@container">
         <QueryView query={query}>
           {(items) =>
             items.length === 0 ? (
@@ -34,7 +34,7 @@ export function OpticsGauges() {
               </EmptyState>
             ) : (
               <>
-                <ul className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+                <ul className="grid grid-cols-2 gap-3 @md:grid-cols-3 @4xl:grid-cols-6">
                   {closestToLimit(items)
                     .slice(0, SHOWN)
                     .map((port) => (

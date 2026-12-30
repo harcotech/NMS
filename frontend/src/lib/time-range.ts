@@ -23,9 +23,16 @@ export const BUCKET_LABEL: Record<Bucket, string> = {
   '1d': '1 hari',
 }
 
-/** Rentang waktu bersama untuk semua grafik di satu halaman. */
-export function useTimeRange() {
-  const [range, setRange] = useState(RANGES[1]!)
+/** Rentang waktu bersama untuk semua grafik di satu halaman. Dengan `key`, pilihannya diingat di browser ini. */
+export function useTimeRange(key?: string, initial = '1 jam') {
+  const [range, select] = useState(() => {
+    const saved = key && localStorage.getItem(key)
+    return RANGES.find(({ label }) => label === saved) ?? RANGES.find(({ label }) => label === initial) ?? RANGES[1]!
+  })
+  const setRange = (next: TimeRange) => {
+    if (key) localStorage.setItem(key, next.label)
+    select(next)
+  }
   const [resets, setResets] = useState(0)
   return { range, setRange, resets, resetZoom: () => setResets((count) => count + 1) }
 }

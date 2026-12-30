@@ -15,11 +15,12 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { api, type Series } from '@/lib/api'
+import type { Series } from '@/lib/api'
 import { save } from '@/lib/csv'
 import { dateTime, sortable } from '@/lib/format'
 import { chartPoints, type Picked, stats } from '@/lib/series'
 import { type Limit, type Look, type Palette, seriesOption } from '@/lib/series-option'
+import { seriesQuery } from '@/lib/series-query'
 import { BUCKET_LABEL, type TimeControl } from '@/lib/time-range'
 
 const EChart = lazy(() => import('@/components/echart'))
@@ -39,6 +40,7 @@ export function SeriesCard<T extends { at: string }, S extends Series<T>>({
   children,
   time,
   mirrorable = false,
+  compact = false,
 }: {
   title: string
   url: string
@@ -54,24 +56,15 @@ export function SeriesCard<T extends { at: string }, S extends Series<T>>({
   time: TimeControl
   /** Sediakan tampilan RX di atas dan TX di bawah garis nol. */
   mirrorable?: boolean
+  /** Lebih pendek dan tanpa slider zoom, untuk panel dashboard. */
+  compact?: boolean
 }) {
   const { range } = time
   const handle = useRef<ChartHandle>(null)
   const [mirror, setMirror] = useState(false)
   const [asTable, setAsTable] = useState(false)
-  const query = useQuery({
-    queryKey: [...queryKey, range.hours],
-    placeholderData: keepPreviousData,
-    queryFn: async () => {
-      const to = Date.now()
-      const params = {
-        from: new Date(to - range.hours * 3_600_000).toISOString(),
-        to: new Date(to).toISOString(),
-        bucket: range.bucket,
-      }
-      return (await api.get<S>(url, { params })).data
-    },
-  })
+  const height = compact ? 'h-64' : 'h-80'
+  const query = useQuery({ ...seriesQuery<S>(url, queryKey, range), placeholderData: keepPreviousData })
   const savePng = () => {
     const url = handle.current?.png()
     const name = title.replaceAll(/[^\w.-]+/g, '-').replaceAll(/^-|-$/g, '')
@@ -97,6 +90,7 @@ export function SeriesCard<T extends { at: string }, S extends Series<T>>({
           limits={limits}
           outages={outages}
           mirror={mirror}
+          compact={compact}
           resets={time.resets}
         />
         <Summary values={values} look={look} bucket={BUCKET_LABEL[series.bucket]} shaded={outages !== undefined} />
@@ -138,7 +132,7 @@ export function SeriesCard<T extends { at: string }, S extends Series<T>>({
         </CardAction>
       </CardHeader>
       <CardContent>
-        <QueryView query={query} loading={<Skeleton className="h-80 w-full" />}>
+        <QueryView query={query} loading={<Skeleton className={`${height} w-full`} />}>
           {(series) => (
             <div className="space-y-4">
               {children?.(series)}
@@ -161,6 +155,7 @@ function Chart<T extends { at: string }, S extends Series<T>>({
   limits,
   outages,
   mirror,
+  compact,
   resets,
   ref,
 }: {
@@ -173,9 +168,11 @@ function Chart<T extends { at: string }, S extends Series<T>>({
   limits: ((data: S) => Limit[]) | undefined
   outages: ((data: S) => [number, number][]) | undefined
   mirror: boolean
+  compact: boolean
   resets: number
   ref: Ref<ChartHandle>
 }) {
+  const className = `${compact ? 'h-64' : 'h-80'} w-full`
   // Opsi hanya dikirim ulang bila datanya berubah, supaya tooltip yang sedang dibaca tidak terganggu.
   const build = useMemo(() => {
     const points = chartPoints(series, pollIntervalSec, pick)
@@ -190,16 +187,17 @@ function Chart<T extends { at: string }, S extends Series<T>>({
         outages: outages?.(series) ?? [],
         palette,
         mirror,
+        compact,
       })
-  }, [series, pollIntervalSec, pick, days, look, limits, outages, mirror])
+  }, [series, pollIntervalSec, pick, days, look, limits, outages, mirror, compact])
   return (
-    <Suspense fallback={<Skeleton className="h-80 w-full" />}>
+    <Suspense fallback={<Skeleton className={className} />}>
       <EChart
         ref={ref}
         build={build}
         resets={resets}
         label={`Grafik ${title}. Angkanya tersedia lewat tombol Tabel.`}
-        className="h-80 w-full"
+        className={className}
       />
     </Suspense>
   )

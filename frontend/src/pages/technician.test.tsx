@@ -29,6 +29,7 @@ const DATA: Record<string, unknown> = {
     optical_warnings: { critical: 0, warning: 0 },
     system: [],
     devices: { total: 1, up: 1, down: 0, unknown: 0, disabled: 0 },
+    services: { total: 0, up: 0, down: 0, unknown: 0, disabled: 0 },
     active_alerts: { critical: 0, warning: 0, info: 0 },
     notifications: { failed: 0, dead: 0, gateways: 1, gateways_down: 0, gateways_unchecked: 0, sirens: 0, sirens_down: 0, sirens_unchecked: 0 },
     traffic: { rx_bps: 0, tx_bps: 0 },

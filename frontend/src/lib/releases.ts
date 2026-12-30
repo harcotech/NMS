@@ -13,6 +13,17 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.7.2',
+    date: '31 Des 2026',
+    title: 'Dashboard bergaya Grafana',
+    features: [
+      'Dashboard menampilkan status tiap layanan sepanjang waktu, persentase uptime, dan sebab gangguannya.',
+      'Grafik waktu respons semua layanan dalam satu panel; klik namanya untuk melihat satu layanan saja.',
+      'Satu pilihan rentang waktu, 15 menit sampai 7 hari, berlaku untuk semua grafik dan diingat di browser.',
+      'Panel lebih rapat dan lebih lebar, cocok untuk monitor atau TV di ruang NOC.',
+    ],
+  },
+  {
     version: 'v1.7.0',
     date: '30 Des 2026',
     title: 'Pemantauan OLT dan ONU',

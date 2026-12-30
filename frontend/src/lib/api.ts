@@ -489,6 +489,36 @@ export interface CheckPoint {
   failures: number
 }
 
+export interface BoardPoint {
+  at: string
+  latency_ms: number | null
+  checks: number
+  failures: number
+}
+
+/** Layanan aktif di dashboard, yang down lebih dulu. */
+export interface BoardService {
+  id: string
+  name: string
+  status: Service['status']
+  status_since: string | null
+  last_latency_ms: number | null
+  last_error: string | null
+  interval_sec: number
+  /** Waktu responsnya diukur. */
+  timed: boolean
+  points: BoardPoint[]
+}
+
+export interface ServiceBoard {
+  from: string
+  to: string
+  bucket: Bucket
+  /** Semua layanan aktif, termasuk yang tidak muat di `services`. */
+  total: number
+  services: BoardService[]
+}
+
 export interface Summary {
   /** Zona waktu server, supaya jam di web sama dengan di pesan WhatsApp. */
   timezone: string

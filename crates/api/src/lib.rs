@@ -113,6 +113,7 @@ pub fn router(state: AppState, cors: CorsLayer) -> Router {
         .route("/dashboard/devices", get(monitoring::board_devices))
         .route("/dashboard/traffic", get(monitoring::traffic))
         .route("/dashboard/link-history", get(links::history))
+        .route("/dashboard/services", get(services::board))
         .route("/reports/availability", get(reports::availability))
         .route("/services", get(services::list).post(services::create))
         .route("/services/netwatch", post(netwatch::add))

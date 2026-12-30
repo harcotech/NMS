@@ -18,7 +18,7 @@ use crate::AppState;
 use crate::auth::{Admin, CurrentUser};
 use crate::error::{ApiError, ApiResult};
 use crate::extract::{ApiJson, ApiPath, ApiQuery, default_limit, nullable};
-use crate::monitoring::{Range, RangeQuery, Series, require, series};
+use crate::monitoring::{Bucket, Range, RangeQuery, Series, require, series};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
@@ -491,4 +491,105 @@ pub async fn checks(
         range,
     )
     .await
+}
+
+/// Layanan yang ditampilkan di dashboard, supaya ukuran jawabannya terbatas.
+const BOARD: i64 = 20;
+
+#[derive(Serialize)]
+pub struct Board {
+    #[serde(with = "time::serde::rfc3339")]
+    from: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    to: OffsetDateTime,
+    bucket: Bucket,
+    /// Semua layanan yang tidak dijeda, termasuk yang tidak muat di `services`.
+    total: i64,
+    services: Vec<BoardService>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct BoardService {
+    id: Uuid,
+    name: String,
+    status: Status,
+    #[serde(with = "time::serde::rfc3339::option")]
+    status_since: Option<OffsetDateTime>,
+    last_latency_ms: Option<f64>,
+    last_error: Option<String>,
+    /// Untuk Netwatch, interval polling router yang memeriksanya.
+    interval_sec: i32,
+    /// Waktu responsnya diukur. Netwatch jenis `simple` dan `dns` hanya melaporkan berhasil atau gagal.
+    timed: bool,
+    /// Bucket tanpa pemeriksaan tidak dikirim.
+    #[sqlx(skip)]
+    points: Vec<BoardPoint>,
+}
+
+#[derive(Serialize)]
+struct BoardPoint {
+    #[serde(with = "time::serde::rfc3339")]
+    at: OffsetDateTime,
+    latency_ms: Option<f64>,
+    checks: i64,
+    failures: i64,
+}
+
+/// Riwayat singkat semua layanan aktif dalam satu jawaban, untuk panel di dashboard.
+pub async fn board(
+    _: CurrentUser,
+    State(state): State<AppState>,
+    ApiQuery(query): ApiQuery<RangeQuery>,
+) -> ApiResult<Json<Board>> {
+    let Range { from, to, bucket } = Range::try_from(query)?;
+    let mut services: Vec<BoardService> = sqlx::query_as(
+        "SELECT s.id, s.name, s.status, s.status_since, s.last_latency_ms, s.last_error,
+                coalesce(d.poll_interval_sec, s.interval_sec) AS interval_sec,
+                coalesce(p.kind, s.kind) IN ('http', 'https', 'tcp', 'ping', 'icmp') AS timed
+         FROM services s
+         LEFT JOIN devices d ON d.id = s.device_id
+         LEFT JOIN netwatch_probes p ON p.device_id = s.device_id AND p.key = s.target
+         WHERE s.enabled
+         ORDER BY array_position(ARRAY['down', 'unknown', 'up'], s.status), lower(s.name), s.id
+         LIMIT $1",
+    )
+    .bind(BOARD)
+    .fetch_all(&state.db)
+    .await?;
+    let total = sqlx::query_scalar("SELECT count(*) FROM services WHERE enabled")
+        .fetch_one(&state.db)
+        .await?;
+    let ids: Vec<Uuid> = services.iter().map(|service| service.id).collect();
+    let rows: Vec<(Uuid, OffsetDateTime, Option<f64>, i64, i64)> = sqlx::query_as(
+        "SELECT service_id, date_bin(make_interval(secs => $4), checked_at, 'epoch') AS at,
+                round(avg(latency_ms)::numeric, 2)::float8, count(*), count(*) FILTER (WHERE NOT ok)
+         FROM service_checks
+         WHERE service_id = ANY($1) AND checked_at >= $2 AND checked_at < $3
+         GROUP BY 1, 2 ORDER BY 2",
+    )
+    .bind(&ids)
+    .bind(from)
+    .bind(to)
+    .bind(bucket.length().as_seconds_f64())
+    .fetch_all(&state.db)
+    .await?;
+    let mut points: HashMap<Uuid, Vec<BoardPoint>> = HashMap::new();
+    for (id, at, latency_ms, checks, failures) in rows {
+        points.entry(id).or_default().push(BoardPoint {
+            at,
+            latency_ms,
+            checks,
+            failures,
+        });
+    }
+    for service in &mut services {
+        service.points = points.remove(&service.id).unwrap_or_default();
+    }
+    Ok(Json(Board {
+        from,
+        to,
+        bucket,
+        total,
+        services,
+    }))
 }

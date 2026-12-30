@@ -4,6 +4,7 @@ import {
   BellRing,
   Cable,
   CircleCheck,
+  Globe,
   type LucideIcon,
   MessageCircleWarning,
   Network,
@@ -12,7 +13,7 @@ import {
   Server,
   Zap,
 } from 'lucide-react'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { Link } from 'react-router'
 
 import { LinkBoard, PopStatus, SystemStatus, Ticker } from '@/components/noc'
@@ -20,9 +21,11 @@ import { DeviceDialog } from '@/components/device-dialog'
 import { HealthPanel } from '@/components/health-panel'
 import { LinkTimeline } from '@/components/link-timeline'
 import { OpticsGauges } from '@/components/optics-gauges'
+import { ServicePanels } from '@/components/service-panels'
 import { EmptyState, QueryView } from '@/components/states'
 import { BAD, SeverityBadge } from '@/components/status'
-import { TotalTraffic } from '@/components/total-traffic'
+import { TimeBar } from '@/components/time-bar'
+import { TotalTraffic, TrafficSpark } from '@/components/total-traffic'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -37,83 +40,122 @@ import { type Alert, api, type Page, type StatusCounts, type Summary } from '@/l
 import { usePermissions } from '@/lib/auth'
 import { useSummary } from '@/lib/summary'
 import { ago, alertUrl, bps, number } from '@/lib/format'
+import { useTimeRange } from '@/lib/time-range'
+
+/** Tampilan panel padat; berlaku untuk semua kartu di dashboard. */
+const PANELS =
+  'space-y-3 **:data-[slot=card]:rounded-lg **:data-[slot=card]:[--card-spacing:--spacing(3)] **:data-[slot=card-title]:text-sm'
+/** Panel berdampingan di layar lebar. Panel yang tidak tampil memberi tempatnya ke sebelahnya. */
+const ROW = 'flex flex-col gap-3 *:min-w-0 xl:flex-row xl:*:flex-1'
 
 export function DashboardPage() {
   const summary = useSummary()
-  const alerts = useQuery({
-    queryKey: ['alerts', 'recent'],
-    queryFn: async () => {
-      const params = { status: 'active', limit: 5 }
-      return (await api.get<Page<Alert>>('/alerts', { params })).data
-    },
-  })
+  const time = useTimeRange('nms-dashboard-range', '24 jam')
+  const { data } = summary
   return (
-    <>
-      <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
+    <div data-wide className={PANELS}>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-background md:sticky md:top-0 md:z-20 md:-mx-8 md:-mt-8 md:border-b md:px-8 md:py-3">
+        <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
+        <TimeBar time={time} />
+      </div>
       <QueryView query={summary}>
         {(data) => (
           <>
             <WorkerTrouble system={data.system} />
             <NotificationTrouble data={data.notifications} />
-            <Kpis data={data} />
-            {data.devices.total === 0 ? (
-              <>
-                {data.services.total > 0 && <ServiceStatus counts={data.services} />}
-                <FirstDevice />
-              </>
-            ) : (
-              <>
-                <LinkBoard />
-                <LinkTimeline />
-                <TotalTraffic />
-                <OpticsGauges />
-                <HealthPanel />
-                <div className="grid items-start gap-5 lg:grid-cols-3">
-                  <PopStatus pops={data.pops} />
-                  <SystemStatus data={data} />
-                  <div className="space-y-5">
-                    <StatusCard title="Status perangkat" counts={data.devices} idle="Nonaktif" />
-                    {data.services.total > 0 && <ServiceStatus counts={data.services} />}
-                  </div>
-                </div>
-                <TopInterfaces rows={data.top_interfaces} />
-              </>
-            )}
+            <Kpis data={data} spark={data.devices.total > 0 && <TrafficSpark range={time.range} />} />
           </>
         )}
       </QueryView>
-      <div className="grid items-start gap-5 lg:grid-cols-2">
-        <Ticker />
-        <Card>
-          <CardHeader>
-            <CardTitle>
-              <h2>Alert aktif terbaru</h2>
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <QueryView query={alerts}>
-              {({ items }) =>
-                items.length === 0 ? (
-                  <EmptyState icon={CircleCheck} title="Tidak ada alert aktif" />
-                ) : (
-                  <ul className="divide-y text-sm">
-                    {items.map((alert) => (
-                      <li key={alert.id} className="flex flex-wrap items-center gap-2 py-2">
-                        <SeverityBadge severity={alert.severity} />
-                        <Link to={alertUrl(alert)} className="hover:underline">
-                          {alert.message}
-                        </Link>
-                        <span className="ml-auto text-muted-foreground">{ago(alert.triggered_at)}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )
-              }
-            </QueryView>
-          </CardContent>
-        </Card>
-      </div>
-    </>
+      {data?.devices.total === 0 && (
+        <>
+          {data.services.total > 0 && <ServicePanels time={time} />}
+          <FirstDevice />
+          <div className={ROW}>
+            <ActiveAlerts />
+            <Ticker />
+          </div>
+        </>
+      )}
+      {/* Panel ini mengambil datanya sendiri, jadi tetap tampil walau ringkasannya gagal dimuat. */}
+      {!summary.isPending && data?.devices.total !== 0 && (
+        <>
+          <ServicePanels time={time} />
+          <div className="grid grid-cols-1 gap-3 *:min-w-0 xl:grid-cols-3">
+            <div className="xl:col-span-2">
+              <TotalTraffic time={time} />
+            </div>
+            <ActiveAlerts />
+          </div>
+          <div className={ROW}>
+            <LinkBoard />
+            <LinkTimeline range={time.range} />
+          </div>
+          <div className={ROW}>
+            <OpticsGauges />
+            <HealthPanel />
+          </div>
+          {data && (
+            <div className={ROW}>
+              <DeviceStatus counts={data.devices} />
+              <PopStatus pops={data.pops} />
+              <SystemStatus data={data} />
+            </div>
+          )}
+          <div className={ROW}>
+            {data && <TopInterfaces rows={data.top_interfaces} />}
+            <Ticker />
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+function ActiveAlerts() {
+  const alerts = useQuery({
+    queryKey: ['alerts', 'recent'],
+    queryFn: async () => {
+      const params = { status: 'active', limit: 8 }
+      return (await api.get<Page<Alert>>('/alerts', { params })).data
+    },
+  })
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>
+          <h2>Alert aktif terbaru</h2>
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <QueryView query={alerts}>
+          {({ items, total }) =>
+            items.length === 0 ? (
+              <EmptyState icon={CircleCheck} title="Tidak ada alert aktif" />
+            ) : (
+              <>
+                <ul className="divide-y text-sm">
+                  {items.map((alert) => (
+                    <li key={alert.id} className="flex flex-wrap items-center gap-2 py-2">
+                      <SeverityBadge severity={alert.severity} />
+                      <Link to={alertUrl(alert)} className="min-w-0 wrap-anywhere hover:underline">
+                        {alert.message}
+                      </Link>
+                      <span className="ml-auto text-muted-foreground">{ago(alert.triggered_at)}</span>
+                    </li>
+                  ))}
+                </ul>
+                {total > items.length && (
+                  <Link to="/alerts" className="mt-2 inline-block text-xs text-muted-foreground hover:underline">
+                    Lihat semua {number(total)} alert
+                  </Link>
+                )}
+              </>
+            )
+          }
+        </QueryView>
+      </CardContent>
+    </Card>
   )
 }
 
@@ -170,23 +212,19 @@ function FirstDevice() {
   )
 }
 
-function ServiceStatus({ counts }: { counts: StatusCounts }) {
-  return <StatusCard title="Status layanan" counts={counts} idle="Dijeda" />
-}
-
 /** Warna status tetap sama di kedua tema; angka dan label selalu tampil di sampingnya. */
-function StatusCard({ title, counts, idle }: { title: string; counts: StatusCounts; idle: string }) {
+function DeviceStatus({ counts }: { counts: StatusCounts }) {
   const parts = [
     { label: 'Up', count: counts.up, color: 'bg-[#0ca30c]' },
     { label: 'Down', count: counts.down, color: 'bg-[#d03b3b]' },
     { label: 'Belum diketahui', count: counts.unknown, color: 'bg-slate-500' },
-    { label: idle, count: counts.disabled, color: 'bg-slate-300 dark:bg-slate-700' },
+    { label: 'Nonaktif', count: counts.disabled, color: 'bg-slate-300 dark:bg-slate-700' },
   ]
   return (
     <Card>
       <CardHeader>
         <CardTitle>
-          <h2>{title}</h2>
+          <h2>Status perangkat</h2>
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -212,19 +250,21 @@ function StatusCard({ title, counts, idle }: { title: string; counts: StatusCoun
 }
 
 const TONE = {
-  neutral: 'bg-blue-100 text-blue-800 dark:bg-blue-400/15 dark:text-blue-300',
-  good: 'bg-green-100 text-green-800 dark:bg-green-400/15 dark:text-green-300',
-  bad: 'bg-red-100 text-red-800 dark:bg-red-400/15 dark:text-red-300',
+  neutral: '',
+  good: 'text-green-700 dark:text-green-400',
+  bad: 'text-red-700 dark:text-red-400',
 }
 
-export function Kpis({ data }: { data: Summary }) {
-  const { devices, links, optical_warnings: optics, active_alerts: alerts, traffic } = data
-  const other = [
-    devices.unknown > 0 && `${devices.unknown} belum diketahui`,
-    devices.disabled > 0 && `${devices.disabled} nonaktif`,
-  ].filter(Boolean)
+function listed(...parts: (string | false)[]): string {
+  return parts.filter(Boolean).join(', ')
+}
+
+/** `spark`: grafik kecil di bawah angka trafik. */
+export function Kpis({ data, spark }: { data: Summary; spark?: ReactNode }) {
+  const { devices, services, links, optical_warnings: optics, active_alerts: alerts, traffic } = data
+  const tone = ({ up, down }: { up: number; down: number }) => (down > 0 ? 'bad' : up > 0 ? 'good' : 'neutral')
   return (
-    <dl className="grid grid-cols-2 gap-3 lg:grid-cols-3">
+    <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
       <Kpi
         icon={Cable}
         tone={links.down + links.degraded > 0 ? 'bad' : links.up > 0 ? 'good' : 'neutral'}
@@ -233,24 +273,33 @@ export function Kpis({ data }: { data: Summary }) {
         note={`${links.down} down, ${links.degraded} satu sisi down`}
       />
       <Kpi
+        icon={Globe}
+        tone={tone(services)}
+        label="Layanan up"
+        value={`${services.up} / ${services.total}`}
+        note={listed(
+          `${services.down} down`,
+          services.unknown > 0 && `${services.unknown} belum diketahui`,
+          services.disabled > 0 && `${services.disabled} dijeda`,
+        )}
+      />
+      <Kpi
+        icon={Server}
+        tone={tone(devices)}
+        label="Perangkat up"
+        value={`${devices.up} / ${devices.total}`}
+        note={listed(
+          `${devices.down} down`,
+          devices.unknown > 0 && `${devices.unknown} belum diketahui`,
+          devices.disabled > 0 && `${devices.disabled} nonaktif`,
+        )}
+      />
+      <Kpi
         icon={Zap}
         tone={optics.critical > 0 ? 'bad' : 'neutral'}
         label="Peringatan redaman"
         value={number(optics.critical + optics.warning)}
         note={`${optics.critical} kritis, ${optics.warning} peringatan`}
-      />
-      <Kpi
-        icon={Server}
-        tone={devices.up > 0 ? 'good' : 'neutral'}
-        label="Perangkat up"
-        value={`${devices.up} / ${devices.total}`}
-        note={other.join(', ')}
-      />
-      <Kpi
-        icon={ServerCrash}
-        tone={devices.down > 0 ? 'bad' : 'neutral'}
-        label="Perangkat down"
-        value={number(devices.down)}
       />
       <Kpi
         icon={BellRing}
@@ -265,7 +314,9 @@ export function Kpis({ data }: { data: Summary }) {
         label="Trafik masuk"
         value={bps(traffic.rx_bps)}
         note={`Keluar ${bps(traffic.tx_bps)}`}
-      />
+      >
+        {spark}
+      </Kpi>
     </dl>
   )
 }
@@ -276,25 +327,26 @@ function Kpi({
   label,
   value,
   note,
+  children,
 }: {
   icon: LucideIcon
   tone: keyof typeof TONE
   label: string
   value: string
-  note?: string
+  note: string
+  children?: ReactNode
 }) {
   return (
-    <div className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
-      <dt className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
-        {label}
-        <span className={`rounded-lg p-2 ${TONE[tone]}`}>
-          <Icon className="size-4" aria-hidden />
-        </span>
-      </dt>
-      <dd className={`mt-1 text-2xl font-semibold ${tone === 'bad' ? 'text-red-700 dark:text-red-300' : ''}`}>
-        {value}
-      </dd>
-      {note && <dd className="mt-1 text-xs text-muted-foreground">{note}</dd>}
+    <div className="flex flex-col overflow-hidden rounded-lg bg-card ring-1 ring-foreground/10">
+      <div className="p-3">
+        <dt className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+          <Icon className="size-3.5 shrink-0" aria-hidden />
+          {label}
+        </dt>
+        <dd className={`mt-1 text-2xl font-semibold whitespace-nowrap tabular-nums ${TONE[tone]}`}>{value}</dd>
+        <dd className="mt-1 text-xs text-muted-foreground">{note}</dd>
+      </div>
+      {children && <dd className="mt-auto">{children}</dd>}
     </div>
   )
 }

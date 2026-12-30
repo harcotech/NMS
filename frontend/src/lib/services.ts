@@ -1,5 +1,7 @@
-import type { ProbeKind, Service, ServiceKind } from '@/lib/api'
+import type { BoardPoint, BoardService, ProbeKind, Service, ServiceKind } from '@/lib/api'
 import { number } from '@/lib/format'
+import { longestGap } from '@/lib/series'
+import type { Span } from '@/lib/timeline'
 
 export const KIND: Record<ServiceKind, string> = {
   http: 'Website (HTTP/HTTPS)',
@@ -63,4 +65,46 @@ export function outages(points: { at: string; failures: number }[], step: number
     else found.push([start, start + step])
   }
   return found
+}
+
+/** Jumlah pemeriksaan di rentang yang ditampilkan. */
+export function tally(points: BoardPoint[]): { checks: number; failures: number; uptime: number | null } {
+  const checks = points.reduce((sum, point) => sum + point.checks, 0)
+  const failures = points.reduce((sum, point) => sum + point.failures, 0)
+  return { checks, failures, uptime: checks === 0 ? null : (100 * (checks - failures)) / checks }
+}
+
+function verdict({ checks, failures }: BoardPoint): Span['status'] {
+  if (failures === 0) return 'up'
+  return failures === checks ? 'down' : 'degraded'
+}
+
+/** Pita waktu dari hasil per bucket. Jeda yang lebih lama dari jarak pemeriksaan tampil sebagai `unknown`. */
+export function checkSpans(
+  { points, interval_sec }: Pick<BoardService, 'points' | 'interval_sec'>,
+  bucket: number,
+  from: number,
+  to: number,
+): Span[] {
+  const longest = longestGap(bucket, interval_sec)
+  const list: Span[] = []
+  const add = (status: Span['status'], start: number, end: number) => {
+    if (end <= start) return
+    const last = list.at(-1)
+    if (last?.status === status) last.to = end
+    else list.push({ status, since: start, from: start, to: end })
+  }
+  let covered = from
+  points.forEach((point, index) => {
+    const at = Date.parse(point.at)
+    // Pemeriksaan pertama yang wajar jaraknya dari awal rentang tidak meninggalkan jeda.
+    const start = index === 0 && at - from <= longest ? from : Math.max(at, covered)
+    add('unknown', covered, start)
+    const next = points[index + 1]
+    const end = Math.min(at + longest, next ? Date.parse(next.at) : to, to)
+    add(verdict(point), start, end)
+    covered = Math.max(covered, end)
+  })
+  add('unknown', covered, to)
+  return list
 }

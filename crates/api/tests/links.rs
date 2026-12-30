@@ -350,5 +350,21 @@ async fn link_history_covers_the_last_day(db: PgPool) -> TestResult {
     assert!(first.as_str().is_some_and(|at| at < from));
     // Tanpa catatan sama sekali, status sekarang yang dipakai.
     assert_eq!(found[3].1, ["up"]);
+
+    let changes = async |minutes: &str| -> Result<(StatusCode, usize), Box<dyn std::error::Error>> {
+        let path = format!("/dashboard/link-history?minutes={minutes}");
+        let reply = app.call("GET", &path, &viewer, None).await?;
+        let count = reply.json["links"][2]["changes"]
+            .as_array()
+            .map_or(0, Vec::len);
+        Ok((reply.status, count))
+    };
+    // Satu jam: hanya keadaan saat rentang dimulai. Tujuh hari: semua catatan.
+    assert_eq!(changes("60").await?, (StatusCode::OK, 1));
+    assert_eq!(changes("10080").await?, (StatusCode::OK, 4));
+    for minutes in ["0", "10081"] {
+        let (status, _) = changes(minutes).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{minutes}");
+    }
     Ok(())
 }

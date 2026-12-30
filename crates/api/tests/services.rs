@@ -7,6 +7,8 @@ use common::{TestResult, app};
 use nms_api::users::Role;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
 fn website(name: &str) -> Value {
@@ -238,6 +240,67 @@ async fn history_uptime_and_alerts_belong_to_one_service(db: PgPool) -> TestResu
         let reply = app.call("POST", &path, &operator, None).await?;
         assert_eq!(reply.status, status, "{action}: {}", reply.text);
     }
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_dashboard_gets_every_service_in_one_reply(db: PgPool) -> TestResult {
+    let app = app(db)?;
+    let viewer = app.token("viewer", Role::Viewer).await?;
+    let router = mikrotik(&app.db, "Router inti", "10.0.0.1").await?;
+    sqlx::query("UPDATE devices SET poll_interval_sec = 300 WHERE id = $1")
+        .bind(router)
+        .execute(&app.db)
+        .await?;
+    sqlx::query(
+        "INSERT INTO services (name, kind, target, device_id, status)
+         VALUES ('DNS', 'netwatch', 'dns', $1, 'unknown')",
+    )
+    .bind(router)
+    .execute(&app.db)
+    .await?;
+    sqlx::raw_sql(
+        "INSERT INTO services (name, kind, target, status, enabled, last_error) VALUES
+             ('Aman', 'ping', '10.0.0.2', 'up', true, NULL),
+             ('Web', 'http', 'https://contoh.id', 'down', true, 'HTTP 502'),
+             ('Dijeda', 'ping', '10.0.0.3', 'unknown', false, NULL);
+         INSERT INTO service_checks (service_id, checked_at, ok, latency_ms)
+         SELECT id, date_trunc('hour', now(), 'UTC') - interval '2 hours' + n * interval '20 seconds',
+                n % 3 > 0, CASE WHEN n % 3 > 0 THEN 10 * (n % 3) END
+         FROM services, generate_series(0, 5) n WHERE name IN ('Web', 'Dijeda');
+         INSERT INTO service_checks (service_id, checked_at, ok, latency_ms)
+         SELECT id, now() - interval '2 days', true, 1 FROM services WHERE name = 'Web'",
+    )
+    .execute(&app.db)
+    .await?;
+
+    let from = (OffsetDateTime::now_utc() - time::Duration::hours(6)).format(&Rfc3339)?;
+    let path = format!("/dashboard/services?bucket=1m&from={from}");
+    let reply = app.call("GET", &path, &viewer, None).await?;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    // Yang dijeda tidak ikut, dan yang down lebih dulu.
+    assert_eq!(reply.json["total"], 3);
+    let services = reply.json["services"].as_array().ok_or("tanpa layanan")?;
+    let names: Vec<_> = services.iter().map(|s| s["name"].as_str()).collect();
+    assert_eq!(names, [Some("Web"), Some("DNS"), Some("Aman")]);
+    assert_eq!(services[0]["last_error"], "HTTP 502");
+    // Router dibaca tiap 5 menit, jadi jarak hasil Netwatch-nya juga 5 menit.
+    assert_eq!(services[1]["interval_sec"], 300);
+    let timed: Vec<_> = services.iter().map(|s| s["timed"].as_bool()).collect();
+    assert_eq!(timed, [Some(true), Some(false), Some(true)]);
+    let points = services[0]["points"].as_array().ok_or("tanpa titik")?;
+    assert_eq!(points.len(), 2, "{}", reply.text);
+    for point in points {
+        assert_eq!(
+            (&point["checks"], &point["failures"], &point["latency_ms"]),
+            (&json!(3), &json!(1), &json!(15.0))
+        );
+    }
+    assert_eq!(services[2]["points"], json!([]));
+
+    let path = "/dashboard/services?bucket=1m&from=2026-01-01T00:00:00Z&to=2026-02-01T00:00:00Z";
+    let reply = app.call("GET", path, &viewer, None).await?;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     Ok(())
 }
 

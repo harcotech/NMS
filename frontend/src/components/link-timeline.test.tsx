@@ -6,19 +6,21 @@ import { afterEach, expect, it } from 'vitest'
 
 import { LinkTimeline } from '@/components/link-timeline'
 import { api, type LinkHistory } from '@/lib/api'
+import { RANGES } from '@/lib/time-range'
 
 afterEach(cleanup)
 
 const show = (links: LinkHistory['links']) => {
   const data: LinkHistory = { from: '2026-12-28T00:00:00Z', to: '2026-12-29T00:00:00Z', links }
   api.defaults.adapter = async (config) => {
+    expect(config.params).toEqual({ minutes: 1440 })
     await Promise.resolve()
     return { status: 200, statusText: '', headers: new AxiosHeaders(), config, data }
   }
   return render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
-        <LinkTimeline />
+        <LinkTimeline range={RANGES[3]!} />
       </MemoryRouter>
     </QueryClientProvider>,
   )

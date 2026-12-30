@@ -8,6 +8,10 @@
 @theme inline {
     --font-heading: var(--font-sans);
     --font-sans: 'Geist Variable', sans-serif;
+    --color-chart-6: var(--chart-6);
+    --color-chart-5: var(--chart-5);
+    --color-chart-4: var(--chart-4);
+    --color-chart-3: var(--chart-3);
     --color-chart-2: var(--chart-2);
     --color-chart-1: var(--chart-1);
     --color-ring: var(--ring);
@@ -59,6 +63,11 @@
     --ring: oklch(0.6 0.17 260);
     --chart-1: #257de0;
     --chart-2: #f47230;
+    /* Urutannya sudah diuji untuk buta warna; jangan diacak. Hijau dan merah hanya untuk status. */
+    --chart-3: #00b894;
+    --chart-4: #f2a600;
+    --chart-5: #ee7fac;
+    --chart-6: #6a4ce2;
     --radius: 0.625rem;
 }
 
@@ -84,6 +93,10 @@
     --ring: oklch(0.65 0.15 258);
     --chart-1: #3987e5;
     --chart-2: #d95926;
+    --chart-3: #00a888;
+    --chart-4: #d28e05;
+    --chart-5: #e24d8b;
+    --chart-6: #9887ef;
 }
 
 @layer base {

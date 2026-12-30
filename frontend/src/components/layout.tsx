@@ -116,7 +116,7 @@ export function Layout() {
         </div>
         <InlineError error={logout.error} />
       </aside>
-      <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 space-y-5 p-4 md:p-8">
+      <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 space-y-5 p-4 has-data-wide:max-w-[120rem] md:p-8">
         <Suspense fallback={<LoadingRows />}>
           <Outlet />
         </Suspense>

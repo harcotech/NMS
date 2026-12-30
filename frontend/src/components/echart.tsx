@@ -71,6 +71,7 @@ function readPalette(): Palette {
   return {
     rx: color('--chart-1'),
     tx: color('--chart-2'),
+    lines: [1, 2, 3, 4, 5, 6].map((slot) => color(`--chart-${slot}`)),
     text: color('--foreground'),
     muted: color('--muted-foreground'),
     border: color('--border'),
@@ -138,7 +139,8 @@ export default function EChart({
     const instance = chart.current
     if (!instance) return
     const option = build(readPalette())
-    instance.setOption(option)
+    // Seri yang tidak ada lagi di opsi baru harus hilang, bukan digabung.
+    instance.setOption(option, { replaceMerge: ['series'] })
     const [series] = [option.series].flat()
     charts.set(instance, (series?.data ?? []).map((point) => (point as { value: [number, number] }).value[0]))
   }, [build, theme])

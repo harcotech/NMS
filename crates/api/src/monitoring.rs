@@ -517,7 +517,7 @@ pub async fn set_monitored(
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
-enum Bucket {
+pub enum Bucket {
     #[serde(rename = "1m")]
     Minute,
     #[serde(rename = "5m")]
@@ -531,7 +531,7 @@ enum Bucket {
 impl Bucket {
     const ALL: [Self; 4] = [Self::Minute, Self::FiveMinutes, Self::Hour, Self::Day];
 
-    fn length(self) -> Duration {
+    pub fn length(self) -> Duration {
         match self {
             Self::Minute => Duration::MINUTE,
             Self::FiveMinutes => Duration::minutes(5),
@@ -556,9 +556,9 @@ pub struct RangeQuery {
 }
 
 pub struct Range {
-    from: OffsetDateTime,
-    to: OffsetDateTime,
-    bucket: Bucket,
+    pub from: OffsetDateTime,
+    pub to: OffsetDateTime,
+    pub bucket: Bucket,
 }
 
 impl TryFrom<RangeQuery> for Range {

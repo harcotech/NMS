@@ -361,8 +361,19 @@ pub async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Rentang riwayat di dashboard.
-const HISTORY: Duration = Duration::DAY;
+#[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryQuery {
+    /// Panjang rentang sampai sekarang; bawaannya 24 jam. Bukan `from`, supaya jam klien yang meleset tidak berpengaruh.
+    #[serde(default = "day")]
+    #[validate(range(min = 1, max = 10080, message = "harus 1 sampai 10080"))]
+    minutes: i64,
+}
+
+fn day() -> i64 {
+    Duration::DAY.whole_minutes()
+}
+
 /// Jalur yang terus putus-sambung tidak boleh membuat jawaban membengkak. Yang terbaru didahulukan.
 const MAX_CHANGES: i64 = 500;
 
@@ -401,10 +412,14 @@ struct HistoryRow {
     was: Option<LinkStatus>,
 }
 
-/// Perubahan status semua jalur aktif dalam 24 jam terakhir, untuk pita waktu di dashboard.
-pub async fn history(_: CurrentUser, State(state): State<AppState>) -> ApiResult<Json<History>> {
+/// Perubahan status semua jalur aktif, untuk pita waktu di dashboard.
+pub async fn history(
+    _: CurrentUser,
+    State(state): State<AppState>,
+    ApiQuery(query): ApiQuery<HistoryQuery>,
+) -> ApiResult<Json<History>> {
     let to = OffsetDateTime::now_utc();
-    let from = to - HISTORY;
+    let from = to - Duration::minutes(query.minutes);
     let rows: Vec<HistoryRow> = sqlx::query_as(
         "SELECT l.id, l.name, l.status, coalesce(l.last_state_change_at, l.updated_at) AS since,
                 e.at, e.status AS was

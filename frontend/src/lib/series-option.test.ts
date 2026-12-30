@@ -21,7 +21,7 @@ it('melepas batas nol saat Cermin dinyalakan di grafik yang sama, lalu memasangn
       days: false,
       look: { names: { rx: 'RX', tx: 'TX' }, format: bps },
       limits: [],
-      palette: { rx: '#111111', tx: '#222222', text: '#000', muted: '#888', border: '#888', surface: '#fff', font: 'sans-serif' },
+      palette: { rx: '#111111', tx: '#222222', lines: [], text: '#000', muted: '#888', border: '#888', surface: '#fff', font: 'sans-serif' },
       mirror,
     })
     chart.setOption(option)

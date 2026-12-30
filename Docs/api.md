@@ -53,7 +53,8 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `GET /dashboard/summary` | semua | lihat Ringkasan dashboard |
 | `GET /dashboard/devices` | semua | perangkat aktif: nama, POP, status, dan `health`, tanpa alamat atau SNMP |
 | `GET /dashboard/traffic` | semua | jumlah trafik semua interface yang dipantau, lihat Metrik |
-| `GET /dashboard/link-history` | semua | perubahan status semua jalur aktif dalam 24 jam terakhir |
+| `GET /dashboard/link-history` | semua | perubahan status semua jalur aktif; `minutes` 1 sampai 10080, bawaannya 1440 (24 jam) |
+| `GET /dashboard/services` | semua kecuali teknisi | riwayat semua layanan aktif dalam satu jawaban, lihat Ringkasan dashboard |
 | `GET /reports/availability` | semua | `from`, `to`; ketersediaan dan jumlah gangguan tiap perangkat |
 | `GET /services` | semua kecuali teknisi | layanan yang dipantau, yang down lebih dulu; `search`, `limit`, `offset`. Lihat Layanan |
 | `POST /services` | admin | `{name, kind, target, port?, keyword?, expected_status?, ignore_tls?, interval_sec?, timeout_sec?, retries?, enabled?}` |
@@ -105,6 +106,12 @@ Daftar menjawab `{items, total}`, kecuali yang memakai `cursor`: `{items, next_c
 `GET /dashboard/link-history` menjawab `{from, to, links: [{id, name, changes: [{at, status}]}]}`, urut waktu. Tiap status
 berlaku sampai perubahan berikutnya. Yang pertama bisa terjadi sebelum `from`; bila sesudahnya, keadaan sebelum itu tidak
 diketahui. Paling banyak 500 perubahan terbaru per jalur.
+
+`GET /dashboard/services` memakai `from`, `to`, dan `bucket` seperti Metrik, dan menjawab `{from, to, bucket, total,
+services}`: layanan yang tidak dijeda, yang down lebih dulu, paling banyak 20 dari `total`. Tiap layanan membawa `id`, `name`,
+`status`, `status_since`, `last_latency_ms`, `last_error`, `interval_sec` (untuk Netwatch: interval polling router),
+`timed` (`false` bila jenisnya tidak mengukur waktu respons), dan `points: [{at, latency_ms, checks, failures}]`. Bucket tanpa
+pemeriksaan tidak dikirim.
 
 ## Log
 

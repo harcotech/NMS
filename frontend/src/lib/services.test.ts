@@ -7,8 +7,8 @@ import { expect, it } from 'vitest'
 
 import { alertUrl, latency } from '@/lib/format'
 import { affected } from '@/lib/live'
-import { seriesOption } from '@/lib/series-option'
-import { certDays, endpoint, loss, outages, percent } from '@/lib/services'
+import { linesOption, seriesOption } from '@/lib/series-option'
+import { certDays, checkSpans, endpoint, loss, outages, percent, tally } from '@/lib/services'
 
 register([LineChart, GridComponent, MarkAreaComponent, SVGRenderer])
 
@@ -49,7 +49,7 @@ it('gangguan yang berurutan menjadi satu rentang', () => {
 
 it('event layanan memuat ulang data layanan', () => {
   expect(affected({ type: 'service', service_id: 'x' })).toEqual([['summary'], ['services']])
-  expect(affected({ type: 'service_alerts', service_id: 'x' })).toEqual([['summary'], ['services'], ['alerts']])
+  expect(affected({ type: 'service_alerts', service_id: 'x' })).toEqual([['summary'], ['services'], ['service-board'], ['alerts']])
 })
 
 it('grafik satu seri mengarsir waktu gangguan', () => {
@@ -60,11 +60,60 @@ it('grafik satu seri mengarsir waktu gangguan', () => {
     look: { names: { rx: 'Waktu respons' }, format: latency },
     limits: [],
     outages: [[60_000, 120_000]],
-    palette: { rx: '#111111', tx: '#222222', text: '#000', muted: '#888', border: '#888', surface: '#fff', font: 'sans-serif' },
+    palette: { rx: '#111111', tx: '#222222', lines: [], text: '#000', muted: '#888', border: '#888', surface: '#fff', font: 'sans-serif' },
   })
   expect(option.series).toHaveLength(1)
   const chart = init(null, null, { renderer: 'svg', ssr: true, width: 600, height: 400 })
   chart.setOption(option)
   expect(chart.renderToSVGString()).toContain('#d03b3b')
   chart.dispose()
+})
+
+const MINUTE = 60_000
+const FROM = Date.UTC(2026, 11, 30, 10)
+const point = (minute: number, failures = 0, checks = 1) => ({
+  at: new Date(FROM + minute * MINUTE).toISOString(),
+  latency_ms: null,
+  checks,
+  failures,
+})
+
+it('pita layanan menggabungkan hasil yang sama dan tidak menutupi pemeriksaan yang hilang', () => {
+  const show = (points: ReturnType<typeof point>[], interval_sec = 60) =>
+    checkSpans({ points, interval_sec }, MINUTE, FROM, FROM + 20 * MINUTE).map(({ status, from, to }) => [
+      status,
+      (from - FROM) / MINUTE,
+      (to - FROM) / MINUTE,
+    ])
+  // Menit 5 sampai 14 tidak ada pemeriksaan: NMS mati, bukan layanannya.
+  const points = [point(1), point(2), point(3, 1, 3), point(4, 2, 2), point(5, 1), ...[15, 16, 17, 18, 19].map((n) => point(n))]
+  expect(show(points)).toEqual([
+    ['up', 0, 3],
+    ['degraded', 3, 4],
+    ['down', 4, 7],
+    ['unknown', 7, 15],
+    ['up', 15, 20],
+  ])
+  // Diperiksa tiap 5 menit: jarak antar-pemeriksaannya wajar.
+  expect(show([point(3), point(8), point(13), point(18)], 300)).toEqual([['up', 0, 20]])
+  expect(show([])).toEqual([['unknown', 0, 20]])
+  expect(tally(points)).toEqual({ checks: 13, failures: 4, uptime: (100 * 9) / 13 })
+  expect(tally([]).uptime).toBeNull()
+})
+
+it('nama layanan di tooltip grafik tidak dibaca sebagai HTML', () => {
+  const option = linesOption({
+    lines: [{ id: '1', name: '<img src=x onerror=alert(1)>', slot: 0, points: [{ time: FROM, rx: 12, tx: null }] }],
+    domain: [FROM, FROM + MINUTE],
+    days: false,
+    format: latency,
+    palette: { rx: '#111111', tx: '#222222', lines: ['#333333'], text: '#000', muted: '#888', border: '#888', surface: '#fff', font: 'sans-serif' },
+  })
+  const [series] = [option.series].flat()
+  expect(series?.color).toBe('#333333')
+  const { formatter } = option.tooltip as { formatter: (items: unknown) => string }
+  const html = formatter([{ seriesName: series?.name, color: '#333333', value: [FROM, 12] }])
+  expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;')
+  expect(html).not.toContain('<img')
+  expect(html).toContain('12 ms')
 })

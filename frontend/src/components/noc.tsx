@@ -28,7 +28,7 @@ export function LinkBoard() {
           <h2>Jalur antar-POP</h2>
         </CardTitle>
       </CardHeader>
-      <CardContent>
+      <CardContent className="@container">
         <QueryView query={query}>
           {(links) =>
             links.length === 0 ? (
@@ -41,7 +41,7 @@ export function LinkBoard() {
               </EmptyState>
             ) : (
               <>
-                <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <ul className="grid gap-3 @md:grid-cols-2 @4xl:grid-cols-3">
                   {worstFirst(links)
                     .slice(0, MAX_CARDS)
                     .map((link) => {

@@ -290,6 +290,7 @@ describe('grafik', () => {
   const palette = {
     rx: '#111111',
     tx: '#222222',
+    lines: [],
     text: 'black',
     muted: 'gray',
     border: 'gray',

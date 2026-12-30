@@ -58,18 +58,22 @@ export function isolated(points: ChartPoint[], index: number, key: 'rx' | 'tx'):
   )
 }
 
+/** Jarak awal dua bucket yang masih wajar tanpa sampel yang hilang. */
+export function longestGap(bucket: number, pollIntervalSec: number): number {
+  // `at` adalah awal bucket, jadi dua sampel yang jaraknya wajar bisa tampak berjarak satu bucket lebih jauh.
+  const spacing = Math.max(pollIntervalSec * 1000 * (1 + LATE), pollIntervalSec * 1000 + 10_000)
+  return Math.ceil(spacing / bucket) * bucket
+}
+
 /**
  * Siapkan titik grafik. Bila jarak dua titik tidak mungkin terjadi tanpa sampel yang hilang, sisipkan titik kosong supaya garis terputus, bukan menyambung seolah ada data.
  */
 export function chartPoints<T extends { at: string }>(
-  series: Series<T>,
+  series: Pick<Series<T>, 'bucket' | 'points'>,
   pollIntervalSec: number,
   pick: (point: T) => Picked,
 ): ChartPoint[] {
-  const bucket = BUCKET_MS[series.bucket]
-  // `at` adalah awal bucket, jadi dua sampel yang jaraknya wajar bisa tampak berjarak satu bucket lebih jauh.
-  const spacing = Math.max(pollIntervalSec * 1000 * (1 + LATE), pollIntervalSec * 1000 + 10_000)
-  const longest = Math.ceil(spacing / bucket) * bucket
+  const longest = longestGap(BUCKET_MS[series.bucket], pollIntervalSec)
   const points: ChartPoint[] = []
   for (const point of series.points) {
     const time = Date.parse(point.at)

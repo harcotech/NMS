@@ -101,7 +101,7 @@ export function affected(event: LiveEvent): QueryKey[] {
     case 'service':
       return [['summary'], ['services']]
     case 'service_alerts':
-      return [['summary'], ['services'], ['alerts']]
+      return [['summary'], ['services'], ['service-board'], ['alerts']]
     case 'link_status':
       return [['summary'], ['links']]
     case 'notifications':
