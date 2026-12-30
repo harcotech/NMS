@@ -7,7 +7,7 @@ use nms_shared::AppError;
 use nms_shared::channels::{Channel, is_base_url};
 use reqwest::header::HeaderValue;
 use reqwest::redirect::Policy;
-use reqwest::{Client, RequestBuilder, StatusCode, Url};
+use reqwest::{Client, ClientBuilder, RequestBuilder, StatusCode, Url};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 
@@ -46,7 +46,11 @@ pub trait Provider: Send + Sync {
 }
 
 pub fn client() -> Result<Client, AppError> {
-    Client::builder()
+    build(Client::builder())
+}
+
+pub(crate) fn build(builder: ClientBuilder) -> Result<Client, AppError> {
+    builder
         .timeout(Duration::from_secs(10))
         // Pengalihan bisa membawa API key ke server lain.
         .redirect(Policy::none())

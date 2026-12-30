@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::AppError;
 use crate::config::NotifyConfig;
 use crate::crypto::{CryptoError, SecretCipher};
+use crate::services::check_url;
 
 /// Kolom rahasia; ciphertext terikat ke kanal dan kolomnya.
 #[derive(Clone, Copy)]
@@ -151,9 +152,9 @@ pub fn is_base_url(raw: &str) -> bool {
     matches!(url.scheme(), "http" | "https") && host_allowed
 }
 
-/// Alamat relay sirine tanpa `http://`, boleh dengan port.
+/// Alamat relay sirine tanpa `http://`, boleh dengan port. Tujuannya dibatasi seperti pemeriksaan layanan.
 pub fn is_relay_address(raw: &str) -> bool {
-    !raw.contains('/') && is_base_url(&format!("http://{raw}"))
+    !raw.contains(['/', '?', '#', '@']) && check_url(&format!("http://{raw}")).is_ok()
 }
 
 /// Pesan yang belum terkirim tidak boleh muncul mendadak saat kanalnya dinyalakan lagi.
@@ -293,13 +294,34 @@ mod tests {
         for bad in ["", "a b", "../x", "a/b", "sesi%20", "sési"] {
             assert!(!is_session(bad), "{bad}");
         }
-        assert!(is_relay_address("192.168.10.50") && is_relay_address("relay.lan:8080"));
+        for good in [
+            "192.168.10.50",
+            "10.99.10.2:8080",
+            "172.16.0.5",
+            "relay.lan:8080",
+            "[fd00::5]",
+        ] {
+            assert!(is_relay_address(good), "{good}");
+        }
         for bad in [
             "",
             "http://10.0.0.1",
             "10.0.0.1/x",
+            "10.0.0.1?x",
+            "10.0.0.1#x",
             "a@b",
+            "@10.0.0.1",
             "169.254.169.254",
+            "localhost",
+            "LOCALHOST.:8080",
+            "127.0.0.1",
+            "127.8.8.8:8080",
+            "2130706433",
+            "0x7f000001",
+            "0.0.0.0",
+            "[::1]",
+            "[::ffff:127.0.0.1]",
+            "[fe80::1]",
         ] {
             assert!(!is_relay_address(bad), "{bad}");
         }

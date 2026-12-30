@@ -27,16 +27,20 @@ pub(super) fn split(name: &str) -> Option<(&str, i32)> {
     Some((pon, number.parse().ok()?))
 }
 
+/// Nama port dalam huruf kecil, bila namanya menyebut PON.
+fn pon_name(port: &InterfaceSample) -> Option<String> {
+    port_label(port)
+        .map(str::to_ascii_lowercase)
+        .filter(|name| name.contains("pon"))
+}
+
 /// Port PON bernomor `pon`. Kosong bila tidak ada, atau lebih dari satu yang cocok.
 fn port(pon: u32, ports: &[InterfaceSample]) -> Option<i32> {
     let mut found = ports.iter().filter(|port| {
-        port_label(port).is_some_and(|name| {
-            let lower = name.to_ascii_lowercase();
-            let digits = lower.rsplit(|c: char| !c.is_ascii_digit()).next();
+        pon_name(port).is_some_and(|name| {
+            let digits = name.rsplit(|c: char| !c.is_ascii_digit()).next();
             // `Pon-Nni` adalah sambungan di dalam OLT Hioso, bukan port PON.
-            lower.contains("pon")
-                && !lower.contains("nni")
-                && digits.and_then(|d| d.parse().ok()) == Some(pon)
+            !name.contains("nni") && digits.and_then(|d| d.parse().ok()) == Some(pon)
         })
     });
     let first = found.next()?.index;
@@ -50,10 +54,12 @@ impl Session {
         sys_object_id: Option<&str>,
         ports: &[InterfaceSample],
     ) -> Result<Vec<Onu>, SnmpError> {
-        // Hioso HA7302 mengaku sebagai net-snmp biasa. Komputer Linux menjawab kosong dalam satu permintaan.
-        let hioso = vendor(sys_object_id) == Some("25355")
-            || sys_object_id == Some("1.3.6.1.4.1.8072.3.2.10");
-        if !hioso {
+        // Hioso HA7302 mengaku sebagai net-snmp biasa, sama seperti server Linux. Bedanya, ia punya port PON.
+        let is_hioso = match sys_object_id {
+            Some("1.3.6.1.4.1.8072.3.2.10") => ports.iter().any(|port| pon_name(port).is_some()),
+            id => vendor(id) == Some("25355"),
+        };
+        if !is_hioso {
             return Ok(Vec::new());
         }
         // Status ONU menurut PON lalu nomornya; 1 online, 2 offline. Hanya kolom ini yang dibaca: tabel lain di

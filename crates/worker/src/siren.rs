@@ -9,7 +9,8 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::gateway::{SendError, clip, exchange, join};
+use crate::checks::{Guard, GuardedDns, is_allowed_url};
+use crate::gateway::{SendError, build, clip, exchange, join};
 use crate::notify::{Dispatcher, backoff};
 
 /// Jeda setelah sirine berhenti. Gangguan yang muncul selama bunyi dan jeda ini dibunyikan sekali sesudahnya.
@@ -17,6 +18,20 @@ pub const REST_SECONDS: i32 = 60;
 const TEST_SECONDS: i16 = 3;
 /// Sekitar 10 menit. Sirine yang terlambat lebih lama dari itu hanya membingungkan.
 const MAX_ATTEMPTS: i32 = 15;
+
+/// Klien untuk relay. Alamatnya diperiksa lagi di sini, termasuk yang didapat dari DNS.
+#[derive(Clone)]
+pub struct Relay {
+    http: Client,
+    guard: Guard,
+}
+
+impl Relay {
+    pub fn new(guard: Guard) -> Result<Self, AppError> {
+        let http = build(Client::builder().dns_resolver(GuardedDns(guard)).no_proxy())?;
+        Ok(Self { http, guard })
+    }
+}
 
 #[derive(sqlx::FromRow)]
 pub struct Siren {
@@ -55,27 +70,30 @@ pub async fn load(db: &PgPool, zone: &str, channel: Uuid) -> Result<Option<Siren
 
 impl Siren {
     /// Relay hidup dan bisa diperintah.
-    pub async fn health(&self, http: &Client) -> Result<(), String> {
-        self.request(http, None)
+    pub async fn health(&self, relay: &Relay) -> Result<(), String> {
+        self.request(relay, None)
             .await
             .map_err(SendError::into_message)
     }
 
-    pub async fn test(&self, http: &Client) -> Result<(), SendError> {
-        self.request(http, Some(TEST_SECONDS)).await
+    pub async fn test(&self, relay: &Relay) -> Result<(), SendError> {
+        self.request(relay, Some(TEST_SECONDS)).await
     }
 
     /// `seconds`: nyalakan selama itu. `None`: hanya baca keadaannya.
-    async fn request(&self, http: &Client, seconds: Option<i16>) -> Result<(), SendError> {
+    async fn request(&self, relay: &Relay, seconds: Option<i16>) -> Result<(), SendError> {
         let base = format!("http://{}", self.target);
         let mut url =
             join(&base, &["relay", &self.output.to_string()]).ok_or("alamat relay tidak sah")?;
+        if !is_allowed_url(&url, relay.guard) {
+            return Err("alamat relay tidak diizinkan".into());
+        }
         if let Some(seconds) = seconds {
             url.query_pairs_mut()
                 .append_pair("turn", "on")
                 .append_pair("timer", &seconds.to_string());
         }
-        let (status, body) = exchange("relay", http.get(url), None).await?;
+        let (status, body) = exchange("relay", relay.http.get(url), None).await?;
         // Perangkat lain di alamat itu, mis. halaman router, juga bisa menjawab 200.
         let reply: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
         match status {
@@ -114,9 +132,9 @@ impl Dispatcher {
             return Ok(0);
         }
         let result = if rings.iter().all(|r| r.is_test) {
-            siren.test(&self.http).await
+            siren.test(&self.relay).await
         } else {
-            siren.request(&self.http, Some(siren.seconds)).await
+            siren.request(&self.relay, Some(siren.seconds)).await
         };
         let ids: Vec<i64> = rings.iter().map(|r| r.id).collect();
         if let Err(error) = result {

@@ -87,7 +87,7 @@ async fn resolve(host: &str, port: u16, guard: Guard) -> Result<Vec<SocketAddr>,
     Ok(allowed)
 }
 
-struct GuardedDns(Guard);
+pub(crate) struct GuardedDns(pub(crate) Guard);
 
 impl Resolve for GuardedDns {
     fn resolve(&self, name: Name) -> Resolving {
@@ -100,7 +100,7 @@ impl Resolve for GuardedDns {
 }
 
 /// Alamat IP yang tertulis langsung di URL tidak melewati `GuardedDns`.
-fn is_allowed_url(url: &Url, guard: Guard) -> bool {
+pub(crate) fn is_allowed_url(url: &Url, guard: Guard) -> bool {
     let host = url.host_str().unwrap_or_default();
     host.trim_matches(['[', ']'])
         .parse()
@@ -212,7 +212,10 @@ impl Checker {
             let mut body = Vec::new();
             while body.len() < MAX_BODY {
                 match response.chunk().await {
-                    Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                    Ok(Some(chunk)) => {
+                        let room = chunk.len().min(MAX_BODY - body.len());
+                        body.extend_from_slice(&chunk[..room]);
+                    }
                     Ok(None) => break,
                     Err(_) => return Verdict::Down("halaman terputus saat dibaca".into()),
                 }
@@ -271,12 +274,11 @@ impl Checker {
             let answer = async {
                 loop {
                     let length = socket.recv(&mut buffer).await?;
-                    let index = usize::from(u16::from_be_bytes([buffer[6], buffer[7]]));
-                    if length >= 8
-                        && buffer[0] == reply
-                        && let Some(started) = sent.get(index)
-                    {
-                        return Ok::<_, io::Error>(millis(*started));
+                    if length >= 8 && buffer[0] == reply {
+                        let index = usize::from(u16::from_be_bytes([buffer[6], buffer[7]]));
+                        if let Some(started) = sent.get(index) {
+                            return Ok::<_, io::Error>(millis(*started));
+                        }
                     }
                 }
             };

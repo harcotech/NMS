@@ -14,13 +14,14 @@ use nms_shared::channels::{Field, sync_env};
 use nms_shared::config::{NotifyConfig, TelegramConfig, WahaConfig};
 use nms_shared::crypto::SecretCipher;
 use nms_shared::events::{Event, publish};
+use nms_shared::services::is_allowed_address;
 use nms_shared::timezone::AppTimezone;
 use nms_worker::correlate::{self, Cause};
 use nms_worker::gateway;
 use nms_worker::notify::{self, Dispatcher};
 use nms_worker::poll::Target;
 use nms_worker::rules::Rules;
-use nms_worker::store;
+use nms_worker::{siren, store};
 use serde_json::Value;
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -135,6 +136,8 @@ fn dispatcher(db: &PgPool) -> AnyResult<Dispatcher> {
         cipher: SecretCipher::from_base64(&"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY=".into())?,
         zone: AppTimezone::parse("Asia/Jakarta")?,
         http: gateway::client()?,
+        // Relay tiruan ada di loopback.
+        relay: siren::Relay::new(|_| true)?,
     })
 }
 
@@ -844,6 +847,43 @@ async fn an_unreachable_siren_gives_up_without_using_the_backup(db: PgPool) -> T
     // Pesannya sudah sampai lewat WhatsApp.
     assert!(whatsapp.texts().join("\n").contains("device_down"));
     assert!(telegram.texts().is_empty());
+    Ok(())
+}
+
+/// Kanal lama di database, atau nama yang di DNS menunjuk ke NMS sendiri, tidak melewati pemeriksaan API.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_siren_never_reaches_the_nms_itself(db: PgPool) -> TestResult {
+    let dispatcher = Dispatcher {
+        relay: siren::Relay::new(is_allowed_address)?,
+        ..dispatcher(&db)?
+    };
+    let relay = add_siren(&db).await?;
+    seed(&db).await?;
+    for (name, reason) in [
+        ("127.0.0.1", "alamat relay tidak diizinkan"),
+        ("localhost", "alamat tujuan tidak boleh diperiksa"),
+    ] {
+        sqlx::query(
+            "UPDATE notification_channels SET target = $1 || substring(target FROM ':[0-9]+$')",
+        )
+        .bind(name)
+        .execute(&db)
+        .await?;
+        dispatcher.check_health().await?;
+        let (ok, detail): (bool, Option<String>) =
+            sqlx::query_as("SELECT ok, detail FROM notification_channel_health")
+                .fetch_one(&db)
+                .await?;
+        assert!(!ok);
+        assert!(
+            detail.as_deref().is_some_and(|why| why.contains(reason)),
+            "{detail:?}"
+        );
+        alert(&db, "device_down", "critical").await?;
+        round(&dispatcher).await?;
+        assert!(relay.rings().is_empty(), "{name}");
+        sql(&db, SKIP_WAIT).await?;
+    }
     Ok(())
 }
 

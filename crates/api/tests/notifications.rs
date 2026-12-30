@@ -130,6 +130,8 @@ async fn sirens_have_their_own_settings(db: PgPool) -> TestResult {
     for (field, change) in [
         ("target", json!({"target": "http://192.168.10.50/"})),
         ("target", json!({"target": "169.254.169.254"})),
+        ("target", json!({"target": "127.0.0.1:8080"})),
+        ("target", json!({"target": "localhost"})),
         ("base_url", json!({"base_url": "http://x"})),
         ("secret", json!({"secret": "x"})),
         ("session", json!({"session": "x"})),

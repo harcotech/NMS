@@ -4,10 +4,12 @@
 use std::time::Duration;
 
 use nms_shared::config::{WorkerConfig, load_dotenv};
+use nms_shared::services::is_allowed_address;
 use nms_shared::{channels, db, shutdown, telemetry};
 use nms_worker::checks::Checker;
 use nms_worker::notify::{self, Dispatcher};
 use nms_worker::poll::Poller;
+use nms_worker::siren::Relay;
 use nms_worker::{gateway, host, netwatch, probes, retention, scheduler, services, totals, verify};
 
 #[tokio::main]
@@ -36,6 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cipher: poller.cipher.clone(),
         zone: poller.zone.clone(),
         http: gateway::client()?,
+        relay: Relay::new(is_allowed_address)?,
     };
     if test {
         for name in dispatcher.test_all().await? {
@@ -47,7 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let watcher = tokio::spawn(notify::watch_health(dispatcher));
     let verifier = tokio::spawn(verify::run(poller.clone()));
     let prober = tokio::spawn(probes::run(poller.db.clone(), poller.cipher.clone()));
-    let checker = Checker::new(nms_shared::services::is_allowed_address)?;
+    let checker = Checker::new(is_allowed_address)?;
     let watchman = tokio::spawn(services::run(
         poller.db.clone(),
         poller.zone.clone(),

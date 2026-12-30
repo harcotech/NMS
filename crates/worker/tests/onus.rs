@@ -277,8 +277,13 @@ async fn a_restarted_olt_gets_time_to_bring_its_onus_back(db: PgPool) -> AnyResu
     Ok(())
 }
 
-#[sqlx::test(migrations = "../../migrations")]
-async fn hioso_lists_its_onus_in_its_own_table(db: PgPool) -> AnyResult<()> {
+fn hioso_status(mib: &Mib, pon: u32, onu: u32, value: i32) {
+    let column = [4, 1, 25355, 3, 2, 6, 3, 2, 1, 39, 1, pon, onu];
+    mib.put(&column, Value::Integer(value));
+}
+
+/// Perangkat yang mengaku sebagai net-snmp di Linux, dengan 13 ONU di tabel Hioso.
+fn net_snmp(ports: &[&str]) -> Mib {
     let mib = Mib::default();
     mib.set(&[1, 1, 0], text("Linux"));
     let id = [1, 3, 6, 1, 4, 1, 8072, 3, 2, 10];
@@ -287,23 +292,38 @@ async fn hioso_lists_its_onus_in_its_own_table(db: PgPool) -> AnyResult<()> {
         Value::ObjectIdentifier(Oid::from(id.as_slice())),
     );
     mib.set(&[1, 3, 0], Value::TimeTicks(8_640_000));
-    for (index, name) in (1..).zip(["G1", "PON1", "PON2", "Pon-Nni1"]) {
+    for (index, name) in (1..).zip(ports) {
         port(&mib, index, name, 1);
     }
-    let status = |pon, onu, value| {
-        let column = [4, 1, 25355, 3, 2, 6, 3, 2, 1, 39, 1, pon, onu];
-        mib.put(&column, Value::Integer(value));
-    };
     for onu in 1..=6 {
-        status(1, onu, 1);
-        status(2, onu, 1);
+        hioso_status(&mib, 1, onu, 1);
+        hioso_status(&mib, 2, onu, 1);
     }
-    status(2, 7, 2);
+    hioso_status(&mib, 2, 7, 2);
+    mib
+}
+
+/// Tabelnya ada, jadi hitungan nol berarti server itu memang tidak ditanyai.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_linux_server_is_not_asked_for_onus(db: PgPool) -> AnyResult<()> {
+    let mut server = Olt::new(&db, net_snmp(&["lo", "eth0", "docker0", "ppp0"])).await?;
+    server.poll().await?;
+    assert_eq!(server.count().await?, (0, 0));
+    let ports: i64 = sqlx::query_scalar("SELECT count(*) FROM interfaces")
+        .fetch_one(&db)
+        .await?;
+    assert_eq!(ports, 4);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn hioso_lists_its_onus_in_its_own_table(db: PgPool) -> AnyResult<()> {
+    let mib = net_snmp(&["G1", "PON1", "PON2", "Pon-Nni1"]);
     let mut olt = Olt::new(&db, mib.clone()).await?;
     olt.poll().await?;
     assert_eq!(olt.count().await?, (12, 13));
     for onu in 1..=5 {
-        status(2, onu, 2);
+        hioso_status(&mib, 2, onu, 2);
     }
     olt.poll().await?;
     let message = "OLT Pusat PON 2: 5 ONU putus bersamaan, 1 dari 7 masih online";

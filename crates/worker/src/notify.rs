@@ -22,7 +22,7 @@ use uuid::Uuid;
 use crate::correlate::duration;
 use crate::gateway::{self, Provider, SendError};
 use crate::rules::INTERFACE_DOWN;
-use crate::siren::REST_SECONDS;
+use crate::siren::{REST_SECONDS, Relay};
 
 /// Jaring pengaman. Biasanya pengiriman dipicu langsung oleh event.
 const EVERY: Duration = Duration::from_secs(5);
@@ -44,6 +44,7 @@ pub struct Dispatcher {
     pub cipher: SecretCipher,
     pub zone: AppTimezone,
     pub http: reqwest::Client,
+    pub relay: Relay,
 }
 
 #[derive(sqlx::FromRow)]
@@ -403,7 +404,7 @@ impl Dispatcher {
     pub async fn check_health(&self) -> Result<(), AppError> {
         for (channel, name) in self.enabled().await? {
             let result = if let Some(siren) = self.siren(channel).await? {
-                siren.health(&self.http).await
+                siren.health(&self.relay).await
             } else {
                 match self.provider(channel).await {
                     Ok(Some(provider)) => provider.health().await.map_err(SendError::into_message),
@@ -450,7 +451,7 @@ impl Dispatcher {
         for (channel, name) in channels {
             let result =
                 if let Some(siren) = self.siren(channel).await.map_err(|e| e.to_string())? {
-                    siren.test(&self.http).await
+                    siren.test(&self.relay).await
                 } else if let Some(provider) = self.provider(channel).await? {
                     provider.send("Uji notifikasi NMS berhasil.").await
                 } else {

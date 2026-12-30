@@ -38,6 +38,11 @@ async fn site() -> AnyResult<(String, u16, Arc<AtomicBool>)> {
             }),
         )
         .route("/pindah", get(async || Redirect::permanent("/")))
+        .route(
+            "/besar",
+            // Tepat 1 MB sampai "BATAS"; sisanya tidak ikut dibaca.
+            get(async || "a".repeat(1024 * 1024 - 5) + "BATAS" + "UJUNG"),
+        )
         .route("/putar", get(async || Redirect::temporary("/putar")))
         .route(
             "/lambat",
@@ -76,6 +81,7 @@ async fn websites_are_judged_by_status_and_content() -> TestResult {
         http(base.clone()),
         http(format!("{base}/pindah")),
         limited(Some("datang"), Some(200), "/"),
+        limited(Some("BATAS"), None, "/besar"),
         limited(None, Some(308), "/pindah"),
         limited(None, Some(404), "/tidak-ada"),
     ] {
@@ -93,6 +99,10 @@ async fn websites_are_judged_by_status_and_content() -> TestResult {
         ),
         (
             limited(Some("Masuk"), None, "/"),
+            "teks yang dicari tidak ada di halaman",
+        ),
+        (
+            limited(Some("UJUNG"), None, "/besar"),
             "teks yang dicari tidak ada di halaman",
         ),
         (http(format!("{base}/putar")), "terlalu banyak pengalihan"),

@@ -174,7 +174,8 @@ Diperiksa worker dari server NMS, bukan dari browser. `netwatch` diperiksa Mikro
 
 - `provider`: `waha` (butuh `base_url`) atau `telegram` (butuh `secret`). `secret` dan `base_url` tidak pernah
   dikembalikan, hanya `has_secret` dan `has_base_url`. Mengganti `base_url` mewajibkan `secret` diisi ulang.
-- `provider` `shelly` adalah sirine lewat relay: `target` berisi alamat relay tanpa `http://`, dan `siren` wajib diisi:
+- `provider` `shelly` adalah sirine lewat relay: `target` berisi alamat relay tanpa `http://` (loopback dan link-local
+  ditolak, juga bila didapat dari DNS), dan `siren` wajib diisi:
   `{output, seconds, triggers, quiet_from, quiet_to}`. `output` 0-7 (bawaan 0), `seconds` 5-120, dan `triggers` berisi
   `link_down`, `device_down`, `service_down`, atau `interface_down`. Jam tenang `HH:MM` menurut `APP_TIMEZONE`; keduanya
   `null` bila tidak dipakai. `base_url`, `session`, `secret`, dan `is_fallback` ditolak; `min_severity` tidak berpengaruh.
