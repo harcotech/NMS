@@ -17,8 +17,8 @@ sudo bash deploy.sh
 
 Domainnya `nms.harco.web.id`; untuk domain lain: `sudo NMS_DOMAIN=nms.contoh.id bash deploy.sh`.
 
-- Pemasangan ada di `/opt/nms`. **Simpan salinan `/opt/nms/.env` di luar server.** Tanpa `SNMP_CRYPTO_KEY` di
-  dalamnya, kredensial SNMP di backup tidak bisa dibuka.
+- Pemasangan ada di `/opt/nms`. Tanpa `SNMP_CRYPTO_KEY` di `/opt/nms/.env`, kredensial SNMP di backup tidak bisa dibuka. Pasang
+  **Penjaga** (bagian 3) supaya backup dan `.env` tersalin otomatis ke server lain dalam keadaan terenkripsi.
 - Container hanya terbuka di `127.0.0.1:18080` dan `127.0.0.1:18443`. Nginx milik server melayani domainnya lewat
   `/etc/nginx/sites-enabled/zz-nms.conf`, jadi situs lain di server itu tetap berjalan. Program lain di port 80/443 tidak didukung.
 - Bila konfigurasi Nginx ditolak, skrip mengembalikan yang lama. Skrip berhenti bila domainnya sudah diatur situs lain.
@@ -323,11 +323,45 @@ Lalu jalankan `sudo bash /opt/nms/deploy.sh`.
 ### Backup
 
 Tiap hari pukul 02.30 ke `/opt/nms/backups`, disimpan 14 hari atau sampai totalnya 3 GB; tiga terbaru selalu ada. Bila gagal
-atau tidak berjalan lebih dari 26 jam, alert `backup` dikirim ke grup. Salin hasilnya ke luar server. Untuk mencadangkan sekarang:
+atau tidak berjalan lebih dari 26 jam, alert `backup` dikirim ke grup. Backup ini hilang bersama servernya, jadi pasang juga
+**Penjaga** di bawah. Untuk mencadangkan sekarang:
 
 ```sh
 sudo bash /opt/nms/deploy.sh backup
 ```
+
+### Penjaga dan backup di server lain
+
+`deploy/watchdog.sh` dipasang di server **lain** yang selalu menyala, misalnya VPS WAHA. Skrip itu:
+
+- memeriksa NMS tiap menit. Bila NMS bermasalah lebih dari 2 menit, dan saat pulih, grup WhatsApp dikabari langsung lewat WAHA
+  tanpa melalui NMS. Berlaku untuk server mati, database mati, sertifikat habis, dan worker yang berhenti;
+- mengambil backup terbaru dari server NMS tiap jam, dan menyimpannya 14 hari atau sampai 5 GB. Bila 30 jam tidak ada yang baru,
+  grup dikabari.
+
+Isi paketnya database dan `.env`, dienkripsi di server NMS dengan **kata sandi pemulihan** buatan Anda. Server penjaga tidak bisa
+membukanya. Kunci SSH-nya hanya bisa mengambil paket itu, tidak bisa menjalankan perintah lain.
+
+**Pasang.** Perbarui dulu NMS ke `v1.8.0` ke atas. Lalu di server penjaga:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/harcotech/NMS/main/deploy/watchdog.sh
+sudo bash watchdog.sh
+```
+
+Jawab pertanyaannya. Skrip lalu menampilkan satu perintah `deploy.sh offsite ...` untuk dijalankan di server NMS; di sanalah kata
+sandi pemulihan dibuat. Setelah itu kembali ke server penjaga dan tekan Enter.
+
+- **Simpan kata sandi pemulihan di luar kedua server.** Tanpa itu, semua salinannya tidak berguna. Selama server NMS masih hidup,
+  kata sandinya bisa dilihat dengan `sudo cat /etc/nms-offsite.key`. Untuk menggantinya, hapus berkas itu lalu jalankan lagi
+  perintah `offsite`; paket lama tetap memakai kata sandi lama.
+- Keadaannya: `sudo bash /usr/local/lib/nms-watchdog/watchdog.sh status`. Masalahnya: `journalctl -u nms-watchdog -u nms-watchdog-pull`.
+- Perbarui skrip atau ubah pengaturan dengan mengulang kedua perintah di atas.
+- **"Permission denied"** walau perintah `offsite` sudah dijalankan: `AllowUsers` atau `AllowGroups` di `/etc/ssh/sshd_config` server
+  NMS belum memuat `nms-backup`.
+- Bila kedua server ada di penyedia yang sama, simpan sesekali satu paket di tempat ketiga, misalnya komputer kantor.
+- **Copot:** `sudo systemctl disable --now nms-watchdog.timer nms-watchdog-pull.timer`. Backup-nya tetap ada di
+  `/var/lib/nms-watchdog/backups`.
 
 ### Disk
 
@@ -344,7 +378,27 @@ aplikasi lain.
 
 ### Restore
 
-Ini **mengganti seluruh isi database**. Pakai `.env` dengan `SNMP_CRYPTO_KEY` yang sama seperti saat backup dibuat.
+**Server NMS rusak atau hilang.** Siapkan server Ubuntu baru, arahkan DNS domainnya ke sana, lalu ambil paket terbaru dari server
+penjaga dan pulihkan. Yang diminta hanya kata sandi pemulihan:
+
+```sh
+scp root@ALAMAT-SERVER-PENJAGA:/var/lib/nms-watchdog/backups/nms-TANGGAL.gpg .
+curl -fsSLO https://raw.githubusercontent.com/harcotech/NMS/main/deploy.sh
+sudo bash deploy.sh restore nms-TANGGAL.gpg
+```
+
+- Akun, perangkat, layanan, kanal notifikasi, dan riwayat kembali seperti saat backup dibuat. Data setelahnya hilang.
+- Bila DNS belum mengarah ke server baru, NMS sudah terisi tetapi langkah sertifikat gagal. Setelah DNS benar, jalankan
+  `sudo bash /opt/nms/deploy.sh`.
+- Router yang memakai VPN ke NMS tersambung lagi sendiri bila endpoint-nya nama domain. Bila berupa alamat IP, ubah di menu
+  **VPN / Site** dan di router.
+- Jalankan lagi `watchdog.sh` di server penjaga, karena kunci SSH server NMS berubah.
+
+Perintah yang sama di server yang masih berisi NMS **mengganti seluruh isi database**, setelah meminta konfirmasi dan mencadangkan
+isi yang sekarang.
+
+**Dari `/opt/nms/backups` di server yang sama.** Ini juga mengganti seluruh isi database. Pakai `.env` dengan `SNMP_CRYPTO_KEY` yang
+sama seperti saat backup dibuat.
 
 ```sh
 sudo docker compose --profile "*" stop api worker collector vpn-gateway
@@ -378,7 +432,8 @@ sudo docker compose up -d --wait
 - [ ] Paket server terbaru, terutama Nginx yang menghadap internet: `sudo apt update && sudo apt upgrade`. Lakukan saat sepi,
       karena aplikasi lain di server ikut terpengaruh.
 - [ ] Login SSH memakai kunci, bukan password.
-- [ ] Salinan `/opt/nms/.env` dan backup database ada di luar server.
+- [ ] Penjaga berjalan di server lain, dan statusnya menunjukkan backup terbaru.
+- [ ] Kata sandi pemulihan tersimpan di luar kedua server.
 - [ ] Restore pernah dicoba dengan backup asli.
 - [ ] Tiap orang punya akun sendiri dengan peran paling rendah yang cukup.
 

@@ -13,6 +13,16 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.8.0',
+    date: '31 Des 2026',
+    title: 'Penjaga dan backup di luar server',
+    features: [
+      'Penjaga di server lain memeriksa NMS tiap menit dan mengabari grup WhatsApp bila NMS mati, lalu saat pulih.',
+      'Backup dan pengaturan NMS tersalin otomatis ke server lain dalam keadaan terenkripsi.',
+      'Bila server rusak, NMS bisa dipulihkan di server baru dengan satu perintah.',
+    ],
+  },
+  {
     version: 'v1.7.2',
     date: '31 Des 2026',
     title: 'Dashboard bergaya Grafana',

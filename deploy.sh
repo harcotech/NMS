@@ -4,6 +4,8 @@
 #   sudo bash deploy.sh            pasang, atau perbarui ke versi terbaru
 #   sudo bash deploy.sh backup     cadangkan database ke /opt/nms/backups
 #   sudo bash deploy.sh vpn        aktifkan VPN ke jaringan switch, lalu perbarui
+#   sudo bash deploy.sh offsite "KUNCI"   izinkan server lain mengambil backup terenkripsi (deploy/watchdog.sh)
+#   sudo bash deploy.sh restore PAKET     pulihkan dari backup terenkripsi, juga di server yang masih kosong
 #
 # Setelah terpasang, pembaruan bisa dijalankan admin dari menu Pembaruan di web. Web hanya menaruh berkas
 # permintaan; systemd di server ini yang menjalankan skrip ini (perintah internal: request, check).
@@ -29,6 +31,9 @@ KEEP_CACHE_MB=6000
 # request/ bisa ditulis container api, jadi isinya tidak pernah dibaca. status/ hanya bisa ditulis root.
 UPDATE=$DIR/deploy/update
 LOCK=/run/nms-deploy.lock
+# Dibaca pengguna nms-backup, yang hanya bisa mengirim paket terbaru (deploy/offsite-send.sh).
+OFFSITE=/var/lib/nms-offsite
+PASSPHRASE=/etc/nms-offsite.key
 
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf '\nGAGAL: %s\n' "$*" >&2; exit 1; }
@@ -424,6 +429,39 @@ record_backup() { # ok | down
     echo "Peringatan: hasil backup tidak bisa dicatat di database." >&2
 }
 
+# Direktori sendiri, supaya kunci gpg milik server ini tidak tersentuh.
+run_gpg() { # berkas-kata-sandi argumen...
+  local home status=0
+  home=$(mktemp -d)
+  gpg --homedir "$home" --batch --quiet --no-tty --pinentry-mode loopback --passphrase-file "$1" "${@:2}" || status=$?
+  gpgconf --homedir "$home" --kill gpg-agent >/dev/null 2>&1 || true
+  rm -rf "$home"
+  return $status
+}
+
+# Backup dan .env dalam satu berkas terenkripsi untuk server lain. Kegagalan di sini tidak membatalkan backup atau
+# pembaruan; penjaga mengabari grup bila paket baru tidak kunjung ada.
+package_offsite() { # dump
+  [ -s $PASSPHRASE ] || return 0
+  local name=${1##*/} packages=$OFFSITE/packages part
+  name=${name%.dump}.gpg
+  part=$packages/.$name.part
+  if ! (umask 077 && tar -cf - --transform 's|^backups/.*|nms.dump|' .env "$1" |
+    run_gpg $PASSPHRASE --symmetric --cipher-algo AES256 --compress-algo none -o "$part"); then
+    rm -f "$part"
+    echo "Peringatan: paket backup untuk server lain gagal dibuat." >&2
+    return 0
+  fi
+  echo "$name $(stat -c %s "$part") $(sha256sum <"$part" | cut -d' ' -f1)" >"$part.latest"
+  chgrp nms-backup "$part" "$part.latest"
+  chmod 640 "$part" "$part.latest"
+  mv "$part" "$packages/$name"
+  mv "$part.latest" $packages/latest
+  # Termasuk sisa yang terputus, misalnya karena server mati.
+  find $packages -name '.nms-*' -mmin +600 -delete
+  find $packages -name 'nms-*.gpg' ! -name "$name" -delete
+}
+
 backup() {
   say "Mencadangkan database"
   local file kept=0 total=0 path
@@ -442,7 +480,81 @@ backup() {
     total=$((total + $(stat -c %s "$path")))
     if [ $kept -gt 3 ] && [ $total -gt $((KEEP_BACKUPS_MB * 1000000)) ]; then rm -f "$path"; fi
   done < <(find backups -name 'nms-*.dump' | sort -r)
+  package_offsite "$file"
   echo "$DIR/$file"
+}
+
+ask_passphrase() {
+  local first second
+  [ -t 0 ] || die "jalankan lewat terminal supaya kata sandi pemulihan bisa diketik."
+  echo "Buat kata sandi pemulihan, minimal 12 karakter. Tanpa kata sandi ini backup di server lain tidak bisa dibuka."
+  echo "Simpan di luar server ini, dan jangan dikirim lewat chat. Ketikannya tidak terlihat."
+  while :; do
+    IFS= read -rs -p "Kata sandi pemulihan: " first && echo
+    IFS= read -rs -p "Ketik sekali lagi: " second && echo
+    if [ ${#first} -lt 12 ]; then
+      echo "Terlalu pendek."
+    elif [ "$first" != "$second" ]; then
+      echo "Tidak sama."
+    else
+      break
+    fi
+  done
+  (umask 077 && printf '%s\n' "$first" >$PASSPHRASE)
+}
+
+enable_offsite() { # kunci-publik
+  local pattern='^ssh-ed25519 [A-Za-z0-9+/=]+( [A-Za-z0-9@._-]+)?$'
+  [[ $1 =~ $pattern ]] || die "kuncinya tidak dikenal. Salin seluruh perintah yang ditampilkan watchdog.sh, termasuk tanda kutipnya."
+  command -v gpg >/dev/null || apt_install gpg gpg-agent
+  id nms-backup >/dev/null 2>&1 || useradd --system --user-group --home-dir $OFFSITE --shell /bin/sh nms-backup
+  # Tidak punya password, tetapi tidak dianggap terkunci oleh sshd.
+  usermod -p '*' nms-backup
+  install -d -m 750 -o root -g nms-backup $OFFSITE $OFFSITE/.ssh $OFFSITE/packages
+  echo "restrict,command=\"/bin/sh $DIR/deploy/offsite-send.sh\" $1" >$OFFSITE/.ssh/authorized_keys
+  chgrp nms-backup $OFFSITE/.ssh/authorized_keys
+  chmod 640 $OFFSITE/.ssh/authorized_keys
+  [ -s $PASSPHRASE ] || ask_passphrase
+  backup
+  [ -s $OFFSITE/packages/latest ] || die "paket backup belum jadi; lihat peringatan di atas."
+  say "Selesai. Kembali ke server penjaga, lalu tekan Enter di sana."
+}
+
+# Buka paket ke $1. Isinya baru dipakai setelah gpg memastikan paketnya utuh.
+open_package() { # tujuan paket
+  local passphrase
+  [ -t 0 ] || die "jalankan lewat terminal supaya kata sandi pemulihan bisa diketik."
+  IFS= read -rs -p "Kata sandi pemulihan: " passphrase && echo
+  printf '%s\n' "$passphrase" >"$1/passphrase"
+  run_gpg "$1/passphrase" --decrypt -o "$1/package.tar" "$2" || die "kata sandi salah, atau paketnya rusak. Tidak ada yang diubah."
+  tar -xf "$1/package.tar" -C "$1" .env nms.dump || die "isi paket tidak lengkap. Tidak ada yang diubah."
+  rm -f "$1/package.tar" "$1/passphrase"
+}
+
+restore_package() { # paket
+  local key
+  WORK=$(mktemp -d /var/tmp/nms-restore.XXXXXX)
+  trap 'rm -rf "$WORK"' EXIT
+  open_package "$WORK" "$1"
+  key=$(sed -n 's/^SNMP_CRYPTO_KEY=//p' "$WORK/.env" | tail -n 1)
+  [ -n "$key" ] || die "paket tidak memuat SNMP_CRYPTO_KEY. Tidak ada yang diubah."
+  if [ -e .env ]; then
+    confirm "Seluruh isi database NMS di server ini diganti dengan isi $1."
+    docker compose up -d --wait postgres
+    (backup) || confirm "Database yang sekarang tidak bisa dicadangkan, jadi isinya akan hilang."
+    docker compose --profile "*" stop api worker collector vpn-gateway
+    # Password database tetap yang lama; hanya kunci pembuka kredensial yang harus cocok dengan isi backup. Diganti
+    # setelah isi lama dicadangkan bersama kunci lamanya.
+    set_env SNMP_CRYPTO_KEY "$key"
+  else
+    install -m 600 "$WORK/.env" .env
+    if vpn_enabled; then enable_vpn; fi
+    docker compose up -d --wait postgres
+  fi
+  say "Memulihkan database"
+  docker compose exec -T postgres dropdb -U nms --maintenance-db postgres --if-exists --force nms
+  docker compose exec -T postgres createdb -U nms --maintenance-db postgres nms
+  docker compose exec -T postgres pg_restore -U nms -d nms --exit-on-error <"$WORK/nms.dump"
 }
 
 schedule_backup() {
@@ -618,26 +730,38 @@ main() {
       cd $DIR
       backup
       ;;
+    offsite)
+      [ -e $DIR/.env ] || die "NMS belum terpasang di server ini."
+      cd $DIR
+      enable_offsite "${2:-}"
+      ;;
     request) handle_request ;;
     check)
       lock || exit 0
       close_interrupted_run
       check_update
       ;;
-    install | vpn)
+    install | vpn | restore)
+      local package=
+      if [ "${1:-}" = restore ]; then
+        [ -f "${2:-}" ] || die "sebutkan paketnya, misalnya: sudo bash deploy.sh restore nms-20261231-023000.gpg"
+        package=$(realpath "$2")
+      fi
       lock || die "pemasangan lain sedang berjalan. Tunggu sampai selesai."
       command -v apt-get >/dev/null || die "skrip ini untuk Ubuntu atau Debian."
       check_resources
       check_clock
       install_packages
       command -v curl >/dev/null || apt_install curl
+      [ -z "$package" ] || command -v gpg >/dev/null || apt_install gpg gpg-agent
       fetch_code
       # Lanjutkan dengan versi skrip yang baru diambil.
-      exec bash $DIR/deploy.sh continue "${1:-install}"
+      exec bash $DIR/deploy.sh continue "${1:-install}" "$package"
       ;;
     continue)
       lock || die "pemasangan lain sedang berjalan. Tunggu sampai selesai."
       cd $DIR
+      if [ "${2:-}" = restore ]; then restore_package "$3"; fi
       write_env
       if [ "${2:-}" = vpn ]; then enable_vpn; fi
       write_internal_certificate
@@ -651,9 +775,13 @@ main() {
       create_admin
       say "Selesai: https://$DOMAIN"
       if vpn_enabled; then echo "VPN aktif. Buka UDP $(env_value VPN_PORT | grep . || echo 51820) di firewall, lalu atur site di menu VPN / Site."; fi
-      echo "Salin $DIR/.env ke tempat aman di luar server ini."
+      if [ "${2:-}" = restore ]; then
+        echo "Bila ini server baru, jalankan lagi watchdog.sh di server penjaga supaya backup-nya diambil dari sini."
+      elif [ ! -s $PASSPHRASE ]; then
+        echo "Backup hanya ada di server ini. Pasang penjaga di server lain: lihat Docs/DEPLOYMENT.md, bagian Penjaga."
+      fi
       ;;
-    *) die "argumen: (kosong) | backup | vpn" ;;
+    *) die "argumen: (kosong) | backup | vpn | offsite KUNCI | restore PAKET" ;;
   esac
 }
 

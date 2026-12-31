@@ -59,7 +59,7 @@ await step('halaman, header keamanan, dan gzip', async () => {
 })
 
 await step('health dan penolakan tanpa login', async () => {
-  assert.equal((await call('GET', '/health')).status, 200)
+  assert.deepEqual(await (await fetch(`${api}/health`)).json(), { status: 'ok', database: 'up', worker: 'up' })
   assert.equal((await call('GET', '/devices')).status, 401)
   const origin = { headers: { origin: 'https://jahat.example' } }
   const foreign = await fetch(`${api}/health`, origin)

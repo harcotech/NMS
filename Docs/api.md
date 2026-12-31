@@ -14,7 +14,7 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 
 | Endpoint | Role | Keterangan |
 | --- | --- | --- |
-| `GET /health` | publik | 503 bila database mati |
+| `GET /health` | publik | `{status, database, worker?}`; 503 bila database mati. `worker: "down"` tetap 200: web hidup, tetapi pemantauannya berhenti |
 | `POST /auth/login` | publik | `{username, password}` menjadi `Session` |
 | `POST /auth/refresh` | cookie | `Session` baru |
 | `POST /auth/logout` | cookie | menutup sesi ini |
