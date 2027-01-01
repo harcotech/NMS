@@ -1,4 +1,4 @@
-import { type CSSProperties, type PointerEvent, type ReactNode, useMemo, useState } from 'react'
+import { type PointerEvent, type ReactNode, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 
 import { axisTime, duration, stamp } from '@/lib/format'
@@ -6,17 +6,20 @@ import { cells, type Span } from '@/lib/timeline'
 
 const DAY_MS = 86_400_000
 const TICKS = [0, 0.25, 0.5, 0.75, 1]
-/** Jumlah balok per baris; di layar HP lebarnya masih sekitar 3 piksel. */
-const CELLS = 60
+/** Jumlah balok per baris: 15 menit per balok di rentang 24 jam. Di layar HP lebarnya masih sekitar 2 piksel. */
+const CELLS = 96
 const ORDER = ['up', 'degraded', 'down', 'unknown'] as const
 
-/** Makin parah makin tinggi, jadi status tidak hanya dibedakan warna. Tanpa data hanya garis redup. */
-const LOOK: Record<Span['status'], string> = {
-  up: 'h-3/4 bg-[#0ca30c]',
-  degraded: 'h-[88%] bg-[#d99a00]',
-  down: 'h-full bg-[#d03b3b]',
-  unknown: 'h-1 bg-muted-foreground/35',
+/** Yang normal dibuat tenang, supaya gangguan yang menonjol. */
+const COLOR: Record<Span['status'], string> = {
+  up: 'bg-[#0ca30c]/75',
+  degraded: 'bg-[#d99a00]',
+  down: 'bg-[#d03b3b]',
+  unknown: 'bg-muted-foreground/30',
 }
+
+/** Makin parah makin tinggi, jadi status tidak hanya dibedakan warna. */
+const HEIGHT: Record<Span['status'], string> = { up: 'h-3.5', degraded: 'h-4.5', down: 'h-6', unknown: 'h-1' }
 
 export type StateLabels = Record<Span['status'], string>
 
@@ -37,7 +40,7 @@ interface Pointed {
   cell: number
 }
 
-/** Satu deret balok per baris. Baloknya meninggi mengisi ruang di panelnya, sampai batas yang masih enak dilihat. */
+/** Satu deret balok per baris. Di panel sempit, deretnya turun ke bawah nama. */
 export function StateTimeline({
   rows,
   from,
@@ -54,20 +57,17 @@ export function StateTimeline({
   const [pointed, setPointed] = useState<Pointed>()
   const shown = ORDER.filter((status) => rows.some(({ list }) => list.some((span) => span.status === status)))
   return (
-    <div className="flex flex-1 flex-col">
-      <ul
-        className="flex max-h-[calc(var(--rows)*6.5rem)] min-h-min flex-1 flex-col gap-3"
-        style={{ '--rows': rows.length } as CSSProperties}
-      >
+    <div className="@container flex flex-1 flex-col">
+      <ul className="space-y-2 @3xl:space-y-1">
         {rows.map(({ id, name, to: href, list, label, aside, detail }) => (
           <li
             key={id}
-            className="grid max-h-23 min-h-min flex-1 grid-cols-[1fr_auto] grid-rows-[auto_minmax(2rem,1fr)] items-center gap-x-4 gap-y-1"
+            className="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-0.5 @3xl:grid-cols-[12rem_1fr_12rem]"
           >
             <Link to={href} className="min-w-0 font-medium wrap-anywhere hover:underline">
               {name}
             </Link>
-            <div className="text-right text-xs text-muted-foreground tabular-nums">{aside}</div>
+            <div className="text-right text-xs text-muted-foreground tabular-nums @3xl:order-1">{aside}</div>
             <Band
               label={`${name}: ${label}`}
               labels={labels}
@@ -77,11 +77,14 @@ export function StateTimeline({
               pointed={pointed?.id === id ? pointed.cell : undefined}
               onPoint={(cell) => setPointed(cell === undefined ? undefined : { id, cell })}
             />
-            {detail && <div className="col-span-full text-xs">{detail}</div>}
+            {detail && <div className="order-2 col-span-full text-xs">{detail}</div>}
           </li>
         ))}
       </ul>
-      <div className="mt-1 flex justify-between text-xs text-muted-foreground tabular-nums" aria-hidden>
+      <div
+        className="mt-1 flex justify-between text-xs text-muted-foreground tabular-nums @3xl:mx-[13rem]"
+        aria-hidden
+      >
         {TICKS.map((tick) => (
           <span key={tick}>{axisTime(from + tick * (to - from), to - from > DAY_MS)}</span>
         ))}
@@ -99,11 +102,7 @@ export function StateTimeline({
 }
 
 function Swatch({ status }: { status: Span['status'] }) {
-  return (
-    <span className="flex h-4 w-1.5 items-center" aria-hidden>
-      <span className={`w-full rounded-xs ${LOOK[status]}`} />
-    </span>
-  )
+  return <span className={`size-2 shrink-0 rounded-full ${COLOR[status]}`} aria-hidden />
 }
 
 function Band({
@@ -135,7 +134,7 @@ function Band({
     <div
       role="img"
       aria-label={label}
-      className="relative col-span-full flex h-full items-center gap-px sm:gap-0.5"
+      className="relative col-span-full flex h-7 items-center gap-px @lg:gap-0.5 @3xl:col-span-1"
       onPointerMove={point}
       onPointerDown={point}
       // Di layar sentuh keterangannya tetap terbuka setelah jari diangkat.
@@ -144,7 +143,7 @@ function Band({
       {row.map(({ status }, cell) => (
         <span
           key={cell}
-          className={`min-w-0 flex-1 rounded-xs ${LOOK[status]} ${cell === pointed ? 'ring-2 ring-foreground/60' : ''}`}
+          className={`min-w-0 flex-1 rounded-full ${COLOR[status]} ${HEIGHT[status]} ${cell === pointed ? 'ring-1 ring-foreground/70' : ''}`}
         />
       ))}
       {pointed !== undefined && span && (

@@ -16,7 +16,7 @@ import { BUCKET_MS, chartPoints, stats } from '@/lib/series'
 import { type Palette, linesOption } from '@/lib/series-option'
 import { seriesQuery } from '@/lib/series-query'
 import { checkSpans, percent, tally } from '@/lib/services'
-import type { TimeControl } from '@/lib/time-range'
+import type { TimeControl, TimeRange } from '@/lib/time-range'
 
 const EChart = lazy(() => import('@/components/echart'))
 
@@ -37,15 +37,18 @@ const LABELS: StateLabels = {
   unknown: 'Tanpa pemeriksaan',
 }
 
-/** Status dan waktu respons semua layanan aktif, dari satu permintaan. */
-export function ServicePanels({ time }: { time: TimeControl }) {
-  const { range } = time
-  const query = useQuery({
+/** Semua layanan aktif. Kedua panelnya memakai satu permintaan yang sama. */
+function useBoard(range: TimeRange) {
+  return useQuery({
     ...seriesQuery<ServiceBoard>('/dashboard/services', QUERY_KEY, range),
     placeholderData: keepPreviousData,
     // Perubahan status memuat ulang lewat WebSocket; ini menambahkan pemeriksaan terbaru.
     refetchInterval: range.hours > 24 ? 300_000 : 30_000,
   })
+}
+
+export function ServiceStatus({ range }: { range: TimeRange }) {
+  const query = useBoard(range)
   if (query.data?.total === 0) {
     return (
       <Panel title="Layanan">
@@ -60,12 +63,9 @@ export function ServicePanels({ time }: { time: TimeControl }) {
     )
   }
   return (
-    <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-      <Panel title="Status layanan" query={query}>
-        {(board) => <Status board={board} />}
-      </Panel>
-      <Latency query={query} time={time} />
-    </div>
+    <Panel title="Status layanan" query={query}>
+      {(board) => <Status board={board} />}
+    </Panel>
   )
 }
 
@@ -135,8 +135,11 @@ function Status({ board }: { board: ServiceBoard }) {
   )
 }
 
-function Latency({ query, time }: { query: UseQueryResult<ServiceBoard>; time: TimeControl }) {
+export function ServiceLatency({ time }: { time: TimeControl }) {
+  const query = useBoard(time.range)
   const [only, setOnly] = useState<string>()
+  // Tanpa layanan, `ServiceStatus` sudah menjelaskan cara membuatnya.
+  if (query.data?.total === 0) return null
   return (
     <Panel
       title="Waktu respons layanan"
@@ -209,7 +212,7 @@ function Lines({
           className={CHART}
         />
       </Suspense>
-      <div className="@container mt-2 max-h-80 overflow-y-auto">
+      <div className="@container mt-2 max-h-48 overflow-y-auto">
         <Table className="[&_td]:py-1 [&_th]:h-8">
           <TableHeader>
             <TableRow>

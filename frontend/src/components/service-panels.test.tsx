@@ -4,7 +4,7 @@ import { AxiosHeaders } from 'axios'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { ServicePanels } from '@/components/service-panels'
+import { ServiceLatency, ServiceStatus } from '@/components/service-panels'
 import { api, type BoardService, type ServiceBoard } from '@/lib/api'
 import { useTimeRange } from '@/lib/time-range'
 
@@ -38,7 +38,8 @@ function Panels() {
       <button type="button" onClick={() => time.setRange({ label: '7 hari', hours: 168, bucket: '1h' })}>
         Tujuh hari
       </button>
-      <ServicePanels time={time} />
+      <ServiceStatus range={time.range} />
+      <ServiceLatency time={time} />
     </>
   )
 }

@@ -13,6 +13,15 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.10.2',
+    date: '2 Jan 2027',
+    title: 'Status layanan lebih ringkas',
+    features: [
+      'Tiap layanan cukup satu baris dengan balok yang ramping. Yang normal berwarna tenang, yang terganggu menonjol.',
+      'Status layanan berdampingan dengan alert aktif, dan grafik waktu respons berdampingan dengan grafik trafik.',
+    ],
+  },
+  {
     version: 'v1.10.1',
     date: '2 Jan 2027',
     title: 'Dashboard lebih jelas',

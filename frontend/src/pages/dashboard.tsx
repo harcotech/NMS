@@ -21,7 +21,7 @@ import { DeviceDialog } from '@/components/device-dialog'
 import { HealthPanel } from '@/components/health-panel'
 import { LinkTimeline } from '@/components/link-timeline'
 import { OpticsGauges } from '@/components/optics-gauges'
-import { ServicePanels } from '@/components/service-panels'
+import { ServiceLatency, ServiceStatus } from '@/components/service-panels'
 import { EmptyState, QueryView } from '@/components/states'
 import { BAD, SeverityBadge } from '@/components/status'
 import { TimeBar } from '@/components/time-bar'
@@ -69,7 +69,12 @@ export function DashboardPage() {
       </QueryView>
       {data?.devices.total === 0 && (
         <>
-          {data.services.total > 0 && <ServicePanels time={time} />}
+          {data.services.total > 0 && (
+            <>
+              <ServiceStatus range={time.range} />
+              <ServiceLatency time={time} />
+            </>
+          )}
           <FirstDevice />
           <div className={ROW}>
             <ActiveAlerts />
@@ -80,12 +85,15 @@ export function DashboardPage() {
       {/* Panel ini mengambil datanya sendiri, jadi tetap tampil walau ringkasannya gagal dimuat. */}
       {!summary.isPending && data?.devices.total !== 0 && (
         <>
-          <ServicePanels time={time} />
           <div className="grid grid-cols-1 gap-3 *:min-w-0 xl:grid-cols-3">
-            <div className="xl:col-span-2">
-              <TotalTraffic time={time} />
+            <div className="*:h-full xl:col-span-2">
+              <ServiceStatus range={time.range} />
             </div>
             <ActiveAlerts />
+          </div>
+          <div className={ROW}>
+            <ServiceLatency time={time} />
+            <TotalTraffic time={time} />
           </div>
           <div className={ROW}>
             <LinkBoard />

@@ -60,7 +60,7 @@ it('menunjuk balok menampilkan waktu gangguan yang sebenarnya', async () => {
   ])
   const band = await screen.findByRole('img')
   band.getBoundingClientRect = () => new DOMRect(0, 0, 600, 32)
-  // Rentangnya 24 jam dalam 60 balok: gangguan 9 detik di tengah hari ada di balok ke-31.
+  // Rentangnya 24 jam dalam 96 balok: gangguan 9 detik di tengah hari ada di balok ke-49.
   fireEvent.pointerMove(band, { clientX: 305, pointerType: 'mouse' })
   expect(screen.getByText('Down, 9 detik')).toBeTruthy()
   expect(screen.getByText(/19:00:00 WIB sampai .*19:00:09 WIB/)).toBeTruthy()
