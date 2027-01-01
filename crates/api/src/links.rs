@@ -15,7 +15,6 @@ use crate::auth::{Admin, CurrentUser};
 use crate::cursor::{self, Cursor};
 use crate::error::{ApiError, ApiResult, Fields};
 use crate::extract::{ApiJson, ApiPath, ApiQuery, default_limit};
-use crate::otdr::PortOtdr;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
@@ -70,8 +69,6 @@ struct Side {
     if_name: Option<String>,
     if_alias: Option<String>,
     oper_status: Option<i16>,
-    #[serde(flatten)]
-    otdr: PortOtdr,
 }
 
 impl Side {
@@ -87,10 +84,6 @@ impl Side {
             if_name: row.try_get(column("if_name").as_str())?,
             if_alias: row.try_get(column("if_alias").as_str())?,
             oper_status: row.try_get(column("oper_status").as_str())?,
-            otdr: PortOtdr {
-                otdr_allowed: row.try_get(column("otdr_allowed").as_str())?,
-                otdr_until: row.try_get(column("otdr_until").as_str())?,
-            },
         })
     }
 }
@@ -121,8 +114,6 @@ macro_rules! tables {
           JOIN devices db ON db.id = l.b_device_id
           JOIN interfaces ia ON ia.id = l.a_interface_id
           JOIN interfaces ib ON ib.id = l.b_interface_id
-          LEFT JOIN otdr_cuts ca ON ca.interface_id = ia.id AND ca.ended_at IS NULL
-          LEFT JOIN otdr_cuts cb ON cb.interface_id = ib.id AND cb.ended_at IS NULL
           LEFT JOIN pops pa ON pa.id = da.pop_id
           LEFT JOIN pops pb ON pb.id = db.pop_id "
     };
@@ -138,15 +129,11 @@ macro_rules! select_link {
                     pa.id AS a_pop_id, pa.name AS a_pop_name, da.id AS a_device_id,
                     da.name AS a_device_name, ia.id AS a_interface_id, ia.if_index AS a_if_index,
                     ia.if_name AS a_if_name, ia.if_alias AS a_if_alias,
-                    ia.oper_status AS a_oper_status, ca.ends_at AS a_otdr_until,
-                    EXISTS (SELECT FROM otdr_ports p WHERE p.interface_id = ia.id)
-                        AS a_otdr_allowed,
+                    ia.oper_status AS a_oper_status,
                     pb.id AS b_pop_id, pb.name AS b_pop_name, db.id AS b_device_id,
                     db.name AS b_device_name, ib.id AS b_interface_id, ib.if_index AS b_if_index,
                     ib.if_name AS b_if_name, ib.if_alias AS b_if_alias,
-                    ib.oper_status AS b_oper_status, cb.ends_at AS b_otdr_until,
-                    EXISTS (SELECT FROM otdr_ports p WHERE p.interface_id = ib.id)
-                        AS b_otdr_allowed",
+                    ib.oper_status AS b_oper_status",
             tables!(),
             $tail
         )

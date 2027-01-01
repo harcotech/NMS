@@ -17,7 +17,6 @@ mod netwatch;
 mod notifications;
 mod onus;
 mod optics;
-mod otdr;
 pub mod password;
 mod pops;
 mod reports;
@@ -80,15 +79,6 @@ pub fn router(state: AppState, cors: CorsLayer) -> Router {
         .route(
             "/devices/{id}/maintenance",
             post(maintenance::start_device).delete(maintenance::stop_device),
-        )
-        .route(
-            "/devices/{id}/otdr",
-            get(otdr::get).put(otdr::set).delete(otdr::remove),
-        )
-        .route("/devices/{id}/otdr/commands", get(otdr::commands))
-        .route(
-            "/interfaces/{id}/otdr",
-            post(otdr::start).delete(otdr::stop),
         )
         .route("/pops", get(pops::list).post(pops::create))
         .route(

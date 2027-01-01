@@ -6,7 +6,6 @@ import {
   CircleX,
   Info,
   type LucideIcon,
-  PowerOff,
   ShieldAlert,
   TriangleAlert,
   Wrench,
@@ -135,10 +134,6 @@ export function HealthBadge({ ok }: { ok: boolean | null }) {
 
 export function MaintenanceBadge({ until }: { until: string }) {
   return <StatusBadge icon={Wrench} label={`Maintenance sampai ${stamp(until)}`} className={WARN} />
-}
-
-export function OtdrBadge({ until }: { until: string }) {
-  return <StatusBadge icon={PowerOff} label={`OTDR sampai ${stamp(until)}`} className={WARN} />
 }
 
 /** ifAdminStatus dan ifOperStatus menurut IF-MIB. */

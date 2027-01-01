@@ -5,7 +5,6 @@ pub mod netwatch;
 pub mod onu;
 pub mod optics;
 pub mod probe;
-pub mod scripts;
 mod table;
 pub mod trap;
 

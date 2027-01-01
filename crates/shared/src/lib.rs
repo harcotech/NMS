@@ -5,7 +5,6 @@ pub mod crypto;
 pub mod db;
 pub mod error;
 pub mod events;
-pub mod otdr;
 pub mod services;
 pub mod shutdown;
 pub mod snmp;

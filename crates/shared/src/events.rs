@@ -50,10 +50,6 @@ pub enum Event {
         link_id: Uuid,
         status: String,
     },
-    /// Port perangkat ini dimatikan atau dinyalakan untuk OTDR, atau izinnya berubah.
-    Otdr {
-        device_id: Uuid,
-    },
     /// Ada log perangkat baru; dikirim paling sering sekali per detik.
     Logs,
     /// Antrean notifikasi atau keadaan gateway berubah.

@@ -13,6 +13,15 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.9.1',
+    date: '2 Jan 2027',
+    title: 'Fitur Atur OTDR dihapus',
+    features: [
+      'Tombol Atur OTDR, Matikan untuk OTDR, dan semua data serta kata sandinya dihapus dari NMS.',
+      'NMS kembali hanya membaca perangkat; tidak ada lagi perintah yang mengubah MikroTik.',
+    ],
+  },
+  {
     version: 'v1.9.0',
     date: '1 Jan 2027',
     title: 'Matikan port untuk OTDR',

@@ -15,7 +15,6 @@ use crate::device_health::Health;
 use crate::error::{ApiError, ApiResult};
 use crate::extract::{ApiJson, ApiPath, ApiQuery, default_limit};
 use crate::optics::optical_status;
-use crate::otdr::PortOtdr;
 
 #[derive(Serialize, sqlx::FromRow)]
 struct Notifications {
@@ -349,9 +348,6 @@ pub struct Interface {
     /// Terakhir kali status port berubah.
     #[serde(with = "time::serde::rfc3339::option")]
     last_state_change_at: Option<OffsetDateTime>,
-    #[serde(flatten)]
-    #[sqlx(flatten)]
-    otdr: PortOtdr,
     #[sqlx(flatten)]
     optics: PortOptics,
     #[sqlx(flatten)]
@@ -426,15 +422,12 @@ macro_rules! select_interface {
                     i.mac_address::text AS mac_address, i.speed_bps, i.admin_status,
                     i.oper_status, i.is_monitored, i.last_seen_at, m.collected_at, m.rx_bps,
                     m.tx_bps, m.rx_errors, m.tx_errors, m.rx_discards, m.tx_discards,
-                    i.is_sfp, i.last_state_change_at, c.ends_at AS otdr_until,
-                    EXISTS (SELECT FROM otdr_ports p WHERE p.interface_id = i.id) AS otdr_allowed,
-                    o.rx_power_dbm, o.tx_power_dbm,
+                    i.is_sfp, i.last_state_change_at, o.rx_power_dbm, o.tx_power_dbm,
                     CASE WHEN o.interface_id IS NOT NULL THEN ",
             optical_status!(),
             " END AS optical_status
              FROM interfaces i
              LEFT JOIN interface_optics o ON o.interface_id = i.id
-             LEFT JOIN otdr_cuts c ON c.interface_id = i.id AND c.ended_at IS NULL
              LEFT JOIN LATERAL (
                  SELECT * FROM interface_metrics WHERE interface_id = i.id
                  ORDER BY collected_at DESC LIMIT 1

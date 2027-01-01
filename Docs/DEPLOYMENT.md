@@ -226,30 +226,6 @@ diperiksa oleh router: MikroTik mengeceknya dengan Netwatch, lalu NMS membaca ha
   mengisinya dari RX normal tiap port; pastikan jalurnya sedang normal. Untuk satu port: tombol **Atur batas**.
   Pakai angka sensitivitas dari datasheet SFP.
 
-### Mematikan port untuk OTDR
-
-Hanya untuk MikroTik di balik VPN. Yang boleh menekan tombolnya admin dan operator; teknisi hanya melihat statusnya.
-
-1. Halaman perangkat, **Atur OTDR**: centang port yang boleh dimatikan, lalu simpan.
-2. Salin perintahnya dan tempel di terminal MikroTik itu. Isinya kata sandi, jadi jangan dikirim lewat chat. Tempel ulang
-   setiap kali pilihan port diubah.
-3. Coba dulu dengan port yang tidak dipakai: tekan **Matikan untuk OTDR**, lihat di Winbox bahwa portnya mati, lalu
-   **Nyalakan sekarang**.
-
-Saat mengukur jalur antar-switch, buka halaman jalurnya dan pilih tempat alat OTDR dipasang. NMS mematikan port di ujung
-seberangnya, karena cahaya dari sanalah yang mengenai alat.
-
-- Port menyala lagi sendiri setelah 60 menit. Yang melakukannya MikroTik, jadi tetap jalan walau NMS mati atau MikroTik-nya
-  dinyalakan ulang. Tekan **Perpanjang** bila perlu lebih lama.
-- **Sebelum menyambung OTDR, ukur kabelnya dengan power meter.** Tidak semua SFP mematikan lasernya saat port dimatikan.
-- Lepas juga kabel dari SFP di kedua ujung bila bisa. Pulsa OTDR bisa merusak penerima SFP.
-- Port yang mati memutus semua trafik di atasnya. Bila NMS menjangkau perangkat itu lewat port yang sama, pemantauannya ikut
-  hilang sampai port menyala lagi, dan alert perangkat down tetap dikirim.
-- Notifikasi jalur ditahan selama port mati. Bila kabel lupa disambung lagi, pesan [DOWN] datang beberapa menit setelah
-  port menyala.
-- Diuji di RouterOS 7.25.3. Di RouterOS yang belum mengenal `denied-oids`, baris izin tulisnya ditolak dan OTDR tidak bisa
-  dipakai; perbarui RouterOS-nya.
-
 ### CPU, RAM, dan suhu perangkat
 
 - Dibaca di setiap polling lewat SNMP yang sama, tanpa pengaturan tambahan di perangkat. MikroTik dan Cisco memakai tabelnya
@@ -449,7 +425,6 @@ sudo docker compose up -d --wait
 - [ ] Uji ke switch asli: polling, port putus dan tersambung, redaman, trap, dan syslog.
 - [ ] Pesan uji masuk ke grup WhatsApp yang benar.
 - [ ] Bila memakai sirine: tombol **Uji** membunyikannya, lalu sirine berhenti sendiri.
-- [ ] Bila memakai OTDR: port percobaan mati dan menyala lagi dari NMS, dan power meter membuktikan lasernya padam.
 - [ ] `timedatectl` menunjukkan jam tersinkron, dan NTP aktif di switch.
 - [ ] `source_ip` di log adalah alamat switch, bukan alamat Docker atau router.
 - [ ] Dari internet hanya port 80, 443, SSH, dan UDP VPN yang terbuka; 162 dan 514 hanya di alamat VPN.

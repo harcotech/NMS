@@ -6,7 +6,7 @@ import { Brand, ThemeToggle } from '@/components/brand'
 import { HealthFigures } from '@/components/health-figures'
 import { PonPanel } from '@/components/pon-panel'
 import { EmptyState, InlineError, QueryView } from '@/components/states'
-import { DeviceBadge, LinkBadge, MaintenanceBadge, OpticalBadge, OtdrBadge, PathBadge, SeverityBadge } from '@/components/status'
+import { DeviceBadge, LinkBadge, MaintenanceBadge, OpticalBadge, PathBadge, SeverityBadge } from '@/components/status'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -202,11 +202,7 @@ function Side({ side, optics }: { side: LinkSide; optics: OpticsPort[] | undefin
       <p className="text-xs break-words text-muted-foreground">
         {side.device_name} {side.if_name ?? `#${side.if_index}`}
       </p>
-      <div className="flex flex-wrap gap-1">
-        {/* Status port baru terbaca pada polling berikutnya. */}
-        <LinkBadge admin={side.otdr_until ? 2 : null} oper={side.oper_status} />
-        {side.otdr_until && <OtdrBadge until={side.otdr_until} />}
-      </div>
+      <LinkBadge admin={null} oper={side.oper_status} />
       {sfp && (
         <p className="flex flex-wrap items-center gap-1 text-xs tabular-nums">
           RX {dbm(sfp.rx_power_dbm)} <OpticalBadge status={sfp.status} rx={sfp.rx_power_dbm} />

@@ -10,9 +10,7 @@ use nms_worker::checks::Checker;
 use nms_worker::notify::{self, Dispatcher};
 use nms_worker::poll::Poller;
 use nms_worker::siren::Relay;
-use nms_worker::{
-    gateway, host, netwatch, otdr, probes, retention, scheduler, services, totals, verify,
-};
+use nms_worker::{gateway, host, netwatch, probes, retention, scheduler, services, totals, verify};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -59,7 +57,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         checker,
     ));
     let scout = tokio::spawn(netwatch::run(poller.clone()));
-    let switcher = tokio::spawn(otdr::run(poller.clone()));
     let counter = tokio::spawn(totals::run(poller.db.clone()));
     let guard = tokio::spawn(host::run(poller.db.clone(), poller.zone.clone()));
     let cleaner = tokio::spawn(retention::run(poller.db.clone(), config.retention_days));
@@ -73,7 +70,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     cleaner.abort();
     counter.abort();
     guard.abort();
-    switcher.abort();
     scout.abort();
     watchman.abort();
     prober.abort();

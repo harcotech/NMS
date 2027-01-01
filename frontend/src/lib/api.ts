@@ -138,34 +138,7 @@ export interface Pop {
   updated_at: string
 }
 
-/** Port yang boleh dimatikan untuk OTDR, dan kapan MikroTik menyalakannya lagi bila sedang mati. */
-export interface PortOtdr {
-  otdr_allowed: boolean
-  otdr_until: string | null
-}
-
-export interface OtdrSettings {
-  blocked: 'not_mikrotik' | 'not_vpn' | null
-  ready: boolean
-  minutes: number
-  ports: {
-    interface_id: string
-    name: string
-    alias: string | null
-    is_sfp: boolean
-    link_name: string | null
-    oper_status: number | null
-    allowed: boolean
-  }[]
-}
-
-export interface OtdrAnswer {
-  success: boolean
-  message: string | null
-  until: string | null
-}
-
-export interface LinkSide extends PortOtdr {
+export interface LinkSide {
   pop_id: string | null
   pop_name: string | null
   device_id: string
@@ -200,7 +173,7 @@ export interface SnmpTestResult {
   error?: { code: string; message: string }
 }
 
-export interface Interface extends PortOtdr {
+export interface Interface {
   id: string
   device_id: string
   if_index: number
