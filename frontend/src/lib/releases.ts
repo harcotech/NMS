@@ -13,6 +13,15 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.10.3',
+    date: '2 Jan 2027',
+    title: 'Halaman Layanan lebih ringkas',
+    features: [
+      'Tiap layanan cukup satu baris: riwayat, waktu respons, packet loss, persentase 24 jam dan 30 hari, lalu status.',
+      'Dikelompokkan menurut tempat pemeriksaannya, yaitu server NMS dan tiap router MikroTik. Kelompok bisa ditutup, dan yang terganggu naik ke atas.',
+    ],
+  },
+  {
     version: 'v1.10.2',
     date: '2 Jan 2027',
     title: 'Status layanan lebih ringkas',

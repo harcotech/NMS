@@ -7,15 +7,15 @@ export function Heartbeat({ beats, slots }: { beats: Beat[]; slots: number }) {
   const failed = shown.filter((beat) => !beat.ok).length
   const label = shown.length === 0 ? 'Belum ada pemeriksaan' : `${shown.length} pemeriksaan terakhir, ${failed} gagal`
   return (
-    <div role="img" aria-label={label} className="flex h-7 items-center gap-0.5">
+    <div role="img" aria-label={label} className="flex h-6 items-center gap-px sm:gap-0.5">
       {Array.from({ length: slots - shown.length }, (_, index) => (
-        <span key={`kosong-${index}`} className="h-4 min-w-0 flex-1 rounded-xs bg-muted" />
+        <span key={`kosong-${index}`} className="h-1 min-w-0 flex-1 rounded-full bg-muted-foreground/30" />
       ))}
       {shown.map((beat) => (
         <span
           key={beat.at}
           title={`${stamp(beat.at)}: ${beat.ok ? latency(beat.latency_ms) : 'gagal'}`}
-          className={`min-w-0 flex-1 rounded-xs ${beat.ok ? 'h-4 bg-[#0ca30c]' : 'h-7 bg-[#d03b3b]'}`}
+          className={`min-w-0 flex-1 rounded-full ${beat.ok ? 'h-3.5 bg-[#0ca30c]/75' : 'h-6 bg-[#d03b3b]'}`}
         />
       ))}
     </div>

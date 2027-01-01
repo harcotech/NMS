@@ -45,7 +45,8 @@ const service: Service = {
 const upstream: Service = {
   ...service,
   id: 's2',
-  name: 'Google DNS',
+  // Nama kembar; akhirannya tidak diulang di dalam kelompok routernya.
+  name: 'Google DNS (MikroTik Pusat)',
   kind: 'netwatch',
   target: 'Google DNS',
   status: 'up',
@@ -106,7 +107,7 @@ const open = () =>
     </QueryClientProvider>,
   )
 
-it('kartu menampilkan status, sebab, dan riwayat', async () => {
+it('tiap baris menampilkan status, sebab, dan riwayat', async () => {
   signIn('viewer')
   open()
   const name = await screen.findByRole('link', { name: 'Website utama' })
@@ -115,11 +116,28 @@ it('kartu menampilkan status, sebab, dan riwayat', async () => {
     expect(screen.getAllByText(text).length).toBeGreaterThan(0)
   }
   expect(screen.getAllByRole('img', { name: '2 pemeriksaan terakhir, 1 gagal' })).toHaveLength(2)
-  for (const text of ['Ping 8.8.8.8 dari MikroTik Pusat', '10%', '18 ms']) {
+  for (const text of ['Ping 8.8.8.8', '10%', '18 ms']) {
     expect(screen.getByText(text)).toBeTruthy()
   }
   expect(screen.queryByRole('button', { name: 'Tambah layanan' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Dari MikroTik' })).toBeNull()
+})
+
+it('dikelompokkan per tempat pemeriksaan, dan kelompok yang ditutup tetap tertutup', async () => {
+  signIn('viewer')
+  const user = userEvent.setup()
+  const page = open()
+  const groups = async () => (await screen.findAllByRole('button', { name: /^Dicek dari/ })).map((b) => b.textContent)
+  // Yang sedang terganggu di atas.
+  expect(await groups()).toEqual(['Dicek dari server NMS1 down0 dari 1 up', 'Dicek dari MikroTik Pusat1 dari 1 up'])
+  await user.click(screen.getByRole('button', { name: /MikroTik Pusat/ }))
+  expect(screen.queryByRole('link', { name: 'Google DNS' })).toBeNull()
+  page.unmount()
+  open()
+  expect(await groups()).toHaveLength(2)
+  expect(screen.queryByRole('link', { name: 'Google DNS' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: /MikroTik Pusat/ }))
+  expect(screen.getByRole('link', { name: 'Google DNS' }).getAttribute('href')).toBe('/services/s2')
 })
 
 it('admin menambah website tanpa mengirim isian jenis lain', async () => {

@@ -27,13 +27,16 @@ export function probeTarget(kind: ProbeKind, host: string): string {
 type Endpoint = Pick<Service, 'kind' | 'target' | 'port'> &
   Partial<Pick<Service, 'device_name' | 'probe_kind' | 'probe_host'>>
 
-export function endpoint({ kind, target, port, device_name, probe_kind, probe_host }: Endpoint): string {
-  if (kind === 'netwatch') {
-    const what = probe_kind && probe_host ? probeTarget(probe_kind, probe_host) : target
-    return `${what} dari ${device_name}`
-  }
+export function serviceTarget({ kind, target, port, probe_kind, probe_host }: Endpoint): string {
+  if (kind === 'netwatch') return probe_kind && probe_host ? probeTarget(probe_kind, probe_host) : target
   if (kind !== 'tcp') return target
   return target.includes(':') ? `[${target}]:${port}` : `${target}:${port}`
+}
+
+/** Tujuan beserta router yang memeriksanya. */
+export function endpoint(service: Endpoint): string {
+  const target = serviceTarget(service)
+  return service.kind === 'netwatch' ? `${target} dari ${service.device_name}` : target
 }
 
 /** Dibulatkan ke bawah, supaya gangguan sekecil apa pun tidak tampil sebagai 100%. */
