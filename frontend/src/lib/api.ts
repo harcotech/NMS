@@ -273,6 +273,20 @@ export interface OpticsPort {
   snapshot: OpticsSnapshot
 }
 
+/** RX normal satu port, dan batas yang diusulkan darinya. */
+export interface OpticsNormal {
+  interface_id: string
+  port: string
+  if_alias: string | null
+  device_name: string
+  rx_power_dbm: number | null
+  has_limits: boolean
+  readings: number
+  normal_dbm: number | null
+  suggestion: { rx_warn_low_dbm: number; rx_crit_low_dbm: number } | null
+  unsuggested: 'few_readings' | 'near_minimum' | null
+}
+
 export interface LinkEvent {
   id: number
   at: string

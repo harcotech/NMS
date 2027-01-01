@@ -362,6 +362,74 @@ async fn optics_snapshot_and_trend(db: PgPool) -> TestResult {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn optical_limits_are_suggested_from_the_normal_level(db: PgPool) -> TestResult {
+    let app = app(db)?;
+    let viewer = app.token("viewer", Role::Viewer).await?;
+    let operator = app.token("operator", Role::Operator).await?;
+    let (_, port) = seed(&app.db).await?;
+    // Port 1: normal -6, lalu melemah dua jam terakhir dan sempat gelap. Nilai lama sudah tidak berlaku.
+    // Port 2: baru dibaca sebelas kali.
+    sqlx::raw_sql(
+        "UPDATE interfaces SET speed_bps = 10000000000;
+         INSERT INTO interface_optics (interface_id, rx_power_dbm, wavelength_nm, is_supported,
+                                       rx_warn_low_dbm)
+         SELECT id, -9.5, 1310, true, CASE if_index WHEN 2 THEN -20 END FROM interfaces;
+         INSERT INTO interface_optics_metrics (interface_id, collected_at, rx_power_dbm)
+         SELECT id, now() - n * interval '5 minutes',
+                CASE WHEN n <= 24 THEN -9.5 WHEN n <= 200 THEN -40 WHEN n <= 300 THEN -6.04 END
+         FROM interfaces, generate_series(1, 400) n WHERE if_index = 1;
+         INSERT INTO interface_optics_metrics (interface_id, collected_at, rx_power_dbm)
+         SELECT id, now() - interval '8 days' - n * interval '5 minutes', -1
+         FROM interfaces, generate_series(1, 1000) n WHERE if_index = 1;
+         INSERT INTO interface_optics_metrics (interface_id, collected_at, rx_power_dbm)
+         SELECT id, now() - n * interval '5 minutes', -5
+         FROM interfaces, generate_series(1, 11) n WHERE if_index = 2",
+    )
+    .execute(&app.db)
+    .await?;
+    let reply = app.call("GET", "/optics/normals", &viewer, None).await?;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    let reply = app.call("GET", "/optics/normals", &operator, None).await?;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let first = &reply.json[0];
+    assert_eq!(first["interface_id"], json!(port));
+    assert_eq!(first["readings"], 124);
+    assert_eq!(first["normal_dbm"], -6.0);
+    assert_eq!(first["rx_power_dbm"], -9.5);
+    assert_eq!(first["has_limits"], false);
+    assert_eq!(
+        first["suggestion"],
+        json!({"rx_warn_low_dbm": -9.0, "rx_crit_low_dbm": -12.0})
+    );
+    assert!(first["unsuggested"].is_null());
+    let second = &reply.json[1];
+    assert_eq!(second["unsuggested"], "few_readings");
+    assert_eq!(second["has_limits"], true);
+    assert!(second["suggestion"].is_null());
+
+    // Usulannya langsung diterima sebagai batas.
+    let path = format!("/interfaces/{port}/optics");
+    let limits = Some(first["suggestion"].clone());
+    let reply = app.call("PATCH", &path, &operator, limits).await?;
+    assert_eq!(reply.json["status"], "warning", "{}", reply.text);
+    let one = format!("/optics/normals?interface_id={port}");
+    let reply = app.call("GET", &one, &operator, None).await?;
+    assert_eq!(reply.json.as_array().map(Vec::len), Some(1));
+    assert_eq!(reply.json[0]["has_limits"], true);
+
+    // Yang tidak dipantau tidak bisa dinilai, dan SFP yang dicabut tidak punya nilai normal.
+    sqlx::raw_sql(
+        "UPDATE interfaces SET is_monitored = false WHERE if_index = 1;
+         UPDATE interface_optics SET is_supported = false",
+    )
+    .execute(&app.db)
+    .await?;
+    let reply = app.call("GET", "/optics/normals", &operator, None).await?;
+    assert_eq!(reply.json, json!([]));
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn optical_limits_and_port_list(db: PgPool) -> TestResult {
     let app = app(db)?;
     let viewer = app.token("viewer", Role::Viewer).await?;

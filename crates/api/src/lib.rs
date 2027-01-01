@@ -97,6 +97,7 @@ pub fn router(state: AppState, cors: CorsLayer) -> Router {
         .route("/links/{id}/events", get(links::events))
         .route("/logs", get(logs::list))
         .route("/optics", get(optics::list))
+        .route("/optics/normals", get(optics::normals))
         .route("/pons", get(onus::pons))
         .route(
             "/interfaces/{id}/optics",

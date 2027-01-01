@@ -64,6 +64,7 @@ async fn technicians_only_reach_the_dashboard(db: PgPool) -> TestResult {
         ("POST", format!("{device}/maintenance")),
         ("POST", format!("{device}/test-snmp")),
         ("PATCH", format!("/interfaces/{port}")),
+        ("GET", "/optics/normals".to_owned()),
         ("GET", format!("/interfaces/{port}/optics")),
         ("PATCH", format!("/interfaces/{port}/optics")),
         ("GET", "/logs".to_owned()),

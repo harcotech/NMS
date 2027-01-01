@@ -71,6 +71,7 @@ async fn every_protected_route_needs_login(db: PgPool) -> TestResult {
         ("GET", &format!("/links/{zero}/events")),
         ("GET", "/logs"),
         ("GET", "/optics"),
+        ("GET", "/optics/normals"),
         ("GET", &format!("/interfaces/{zero}/optics")),
         ("PATCH", &format!("/interfaces/{zero}/optics")),
         ("GET", "/reports/availability"),

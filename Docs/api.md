@@ -48,6 +48,7 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `GET /interfaces/{id}/optics` | semua | keadaan SFP terakhir di `snapshot`, dan tren redaman |
 | `PATCH /interfaces/{id}/optics` | operator | `{rx_warn_low_dbm?, rx_crit_low_dbm?}` dalam dBm, `null` mematikan; 409 bila port belum pernah melaporkan SFP |
 | `GET /pons` | semua | ONU per port PON di OLT aktif, yang paling banyak offline lebih dulu: `online`, `total`, dan daftar `offline` (`number`, `since`; `null` bila sudah offline sejak pertama dipantau); `device_id`. Saat `device_status` bukan `up`, isinya keadaan terakhir yang terbaca. ONU tidak muncul di `/devices/{id}/interfaces` |
+| `GET /optics/normals` | operator | RX normal tiap port dan batas yang diusulkan darinya; `interface_id` untuk satu port |
 | `GET /optics` | semua | semua port ber-SFP yang dipantau di perangkat aktif, yang bermasalah lebih dulu; `status`, `pop_id`, `search`, `limit`, `offset` |
 | `GET /logs` | semua | log semua perangkat, lihat Log |
 | `GET /dashboard/summary` | semua | lihat Ringkasan dashboard |
@@ -139,6 +140,10 @@ pemeriksaan tidak dikirim.
 - `status`: `ok`, `warning`, `critical`, atau `unknown` (RX tidak dilaporkan, atau batasnya belum diisi).
 - Batas kritis tidak boleh lebih tinggi dari batas peringatan. Alert memakai batas baru saat redaman dibaca berikutnya.
 - Tren memakai parameter yang sama seperti Metrik. `rx_power_dbm_min` adalah redaman terburuk dalam bucket itu.
+- `GET /optics/normals` tidak mengubah apa pun. `normal_dbm` adalah median RX 7 hari terakhir, tanpa pembacaan -40 dBm (tidak
+  ada cahaya). `suggestion` berisi peringatan 3 dB dan kritis 6 dB di bawahnya; kritisnya tidak pernah di bawah kemampuan terima
+  SFP biasa (1G: -19, atau -17 untuk 850 nm; 10G: -14, atau -9,5). Bila `null`, sebabnya di `unsuggested`: `few_readings`
+  (kurang dari 12 pembacaan) atau `near_minimum` (peringatannya sendiri sudah di bawah kemampuan itu).
 
 ## Jalur dan maintenance
 

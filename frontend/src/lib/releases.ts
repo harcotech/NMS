@@ -13,6 +13,15 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.8.1',
+    date: '1 Jan 2027',
+    title: 'Batas redaman otomatis',
+    features: [
+      'Tombol Isi batas otomatis di menu Redaman mengisi batas semua port yang masih kosong dari RX normalnya.',
+      'Atur batas di tiap port punya tombol Isi dari nilai normal, dan angkanya bisa diubah sebelum disimpan.',
+    ],
+  },
+  {
     version: 'v1.8.0',
     date: '31 Des 2026',
     title: 'Penjaga dan backup di luar server',

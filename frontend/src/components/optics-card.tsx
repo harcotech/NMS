@@ -1,15 +1,24 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { SlidersHorizontal } from 'lucide-react'
+import { SlidersHorizontal, WandSparkles } from 'lucide-react'
 import { useState } from 'react'
 
 import { TextField } from '@/components/fields'
 import { FormDialog } from '@/components/form-dialog'
 import { SeriesCard } from '@/components/series-card'
+import { InlineError } from '@/components/states'
 import { OpticalBadge } from '@/components/status'
 import { Button } from '@/components/ui/button'
-import { api, fieldErrors, type InterfaceOptics, type OpticsPoint, type OpticsSnapshot } from '@/lib/api'
+import {
+  api,
+  fieldErrors,
+  type InterfaceOptics,
+  type OpticsNormal,
+  type OpticsPoint,
+  type OpticsSnapshot,
+} from '@/lib/api'
 import { usePermissions } from '@/lib/auth'
 import { ago, dbm, number } from '@/lib/format'
+import { unsuggestedNote } from '@/lib/optics-limits'
 import type { Limit, Look } from '@/lib/series-option'
 import type { TimeControl } from '@/lib/time-range'
 
@@ -137,6 +146,17 @@ function LimitsDialog({
       onClose()
     },
   })
+  const fill = useMutation({
+    mutationFn: async () => {
+      const params = { interface_id: interfaceId }
+      return (await api.get<OpticsNormal[]>('/optics/normals', { params })).data[0]
+    },
+    onSuccess: (normal) => {
+      if (!normal?.suggestion) return
+      setWarn(String(normal.suggestion.rx_warn_low_dbm))
+      setCritical(String(normal.suggestion.rx_crit_low_dbm))
+    },
+  })
   const errors = fieldErrors(save.error)
   const field = { type: 'number', step: 0.1, min: -60, max: 10 } as const
   return (
@@ -146,6 +166,17 @@ function LimitsDialog({
       save={save}
       onClose={onClose}
     >
+      <div className="space-y-2">
+        <Button type="button" size="sm" variant="outline" disabled={fill.isPending} onClick={() => fill.mutate()}>
+          <WandSparkles aria-hidden /> {fill.isPending ? 'Menghitung...' : 'Isi dari nilai normal'}
+        </Button>
+        {fill.isSuccess && (
+          <p role="status" className="text-xs text-muted-foreground">
+            {normalNote(fill.data)}
+          </p>
+        )}
+        {fill.isError && <InlineError error={fill.error} />}
+      </div>
       <TextField
         label="Peringatan bila RX di bawah atau sama dengan (dBm)"
         {...field}
@@ -162,5 +193,13 @@ function LimitsDialog({
         onChange={(e) => setCritical(e.target.value)}
       />
     </FormDialog>
+  )
+}
+
+function normalNote(normal: OpticsNormal | undefined): string {
+  if (!normal) return 'Port ini tidak dipantau atau SFP-nya tidak melaporkan redaman.'
+  return (
+    unsuggestedNote(normal) ??
+    `RX normal ${dbm(normal.normal_dbm)}, dari ${number(normal.readings)} pembacaan. Periksa angkanya, lalu simpan.`
   )
 }

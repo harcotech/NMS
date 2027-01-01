@@ -222,7 +222,8 @@ diperiksa oleh router: MikroTik mengeceknya dengan Netwatch, lalu NMS membaca ha
 - Laporan port putus dari `collector` langsung diperiksa ulang ke kedua switch. Tanpa collector, perubahan baru diketahui
   pada polling berikutnya.
 - Alert jalur berada di tingkat `critical`, jadi ikut terkirim ke WhatsApp.
-- SFP dibaca tiap 5 menit. Batas redaman kosong sampai diatur per port lewat menu Redaman, tombol **Atur batas**.
+- SFP dibaca tiap 5 menit. Batas redaman kosong sampai diatur. Setelah sekitar 1 jam, menu Redaman, tombol **Isi batas otomatis**,
+  mengisinya dari RX normal tiap port; pastikan jalurnya sedang normal. Untuk satu port: tombol **Atur batas**.
   Pakai angka sensitivitas dari datasheet SFP.
 
 ### CPU, RAM, dan suhu perangkat

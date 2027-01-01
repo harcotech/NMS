@@ -287,3 +287,173 @@ pub async fn list(
         .await?;
     Ok(Json(PortList { items, total }))
 }
+
+/// Turun 3 dB berarti cahayanya tinggal separuh, 6 dB tinggal seperempat.
+const WARN_DROP: f64 = 3.0;
+const CRITICAL_DROP: f64 = 6.0;
+/// Satu jam pembacaan. Kurang dari itu belum bisa disebut normal.
+const ENOUGH_READINGS: i64 = 12;
+
+/// Kenapa batas tidak diusulkan.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Unsuggested {
+    FewReadings,
+    /// Normalnya sudah begitu lemah sehingga peringatannya baru datang setelah SFP biasa berhenti menerima.
+    NearMinimum,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct Suggestion {
+    rx_warn_low_dbm: f64,
+    rx_crit_low_dbm: f64,
+}
+
+/// Cahaya terlemah yang masih wajib diterima SFP biasa menurut IEEE 802.3, dibulatkan ke atas. SFP jarak jauh
+/// lebih peka. `None` untuk kecepatan lain.
+fn minimum(speed_bps: Option<i64>, wavelength_nm: Option<f32>) -> Option<f64> {
+    let multimode = wavelength_nm.is_some_and(|nm| nm < 1000.0);
+    match (speed_bps?, multimode) {
+        (1_000_000_000, true) => Some(-17.0),
+        (1_000_000_000, false) => Some(-19.0),
+        (10_000_000_000, true) => Some(-9.5),
+        (10_000_000_000, false) => Some(-14.0),
+        _ => None,
+    }
+}
+
+fn suggest(
+    normal: Option<f64>,
+    readings: i64,
+    minimum: Option<f64>,
+) -> Result<Suggestion, Unsuggested> {
+    let normal = normal
+        .filter(|_| readings >= ENOUGH_READINGS)
+        .ok_or(Unsuggested::FewReadings)?;
+    let round = |dbm: f64| (dbm * 10.0).round() / 10.0;
+    let warn = round(normal - WARN_DROP);
+    let critical = round(normal - CRITICAL_DROP);
+    match minimum {
+        Some(minimum) if warn < minimum => Err(Unsuggested::NearMinimum),
+        minimum => Ok(Suggestion {
+            rx_warn_low_dbm: warn,
+            rx_crit_low_dbm: minimum.map_or(critical, |m| critical.max(m)),
+        }),
+    }
+}
+
+#[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct NormalFilter {
+    interface_id: Option<Uuid>,
+}
+
+#[derive(sqlx::FromRow)]
+struct NormalRow {
+    interface_id: Uuid,
+    port: String,
+    if_alias: Option<String>,
+    device_name: String,
+    speed_bps: Option<i64>,
+    wavelength_nm: Option<f32>,
+    rx_power_dbm: Option<f32>,
+    has_limits: bool,
+    readings: i64,
+    normal_dbm: Option<f64>,
+}
+
+#[derive(Serialize)]
+pub struct Normal {
+    interface_id: Uuid,
+    port: String,
+    if_alias: Option<String>,
+    device_name: String,
+    rx_power_dbm: Option<f32>,
+    /// Salah satu batasnya sudah diisi.
+    has_limits: bool,
+    /// Jumlah pembacaan yang dipakai menghitung `normal_dbm`.
+    readings: i64,
+    normal_dbm: Option<f64>,
+    suggestion: Option<Suggestion>,
+    unsuggested: Option<Unsuggested>,
+}
+
+/// RX normal tiap port, yaitu median 7 hari, beserta batas yang diusulkan darinya. Tidak mengubah apa pun.
+pub async fn normals(
+    _: Operator,
+    State(state): State<AppState>,
+    ApiQuery(filter): ApiQuery<NormalFilter>,
+) -> ApiResult<Json<Vec<Normal>>> {
+    // -40 dBm adalah nilai terendah DOM/DDM, yang berarti tidak ada cahaya sama sekali.
+    let rows: Vec<NormalRow> = sqlx::query_as(
+        "SELECT i.id AS interface_id, coalesce(i.if_name, i.if_descr, '#' || i.if_index) AS port,
+                i.if_alias, d.name AS device_name, i.speed_bps, o.wavelength_nm, o.rx_power_dbm,
+                coalesce(o.rx_warn_low_dbm, o.rx_crit_low_dbm) IS NOT NULL AS has_limits,
+                m.readings, round(m.normal::numeric, 1)::float8 AS normal_dbm
+         FROM interface_optics o
+         JOIN interfaces i ON i.id = o.interface_id
+         JOIN devices d ON d.id = i.device_id
+         CROSS JOIN LATERAL (
+             SELECT count(*) AS readings,
+                    percentile_cont(0.5) WITHIN GROUP (ORDER BY rx_power_dbm) AS normal
+             FROM interface_optics_metrics
+             WHERE interface_id = i.id AND collected_at >= now() - interval '7 days'
+               AND rx_power_dbm > -40) m
+         WHERE o.is_supported AND i.is_monitored AND d.enabled AND ($1::uuid IS NULL OR i.id = $1)
+         ORDER BY lower(d.name), i.if_index, i.id",
+    )
+    .bind(filter.interface_id)
+    .fetch_all(&state.db)
+    .await?;
+    let normals = rows.into_iter().map(|row| {
+        let minimum = minimum(row.speed_bps, row.wavelength_nm);
+        let (suggestion, unsuggested) = match suggest(row.normal_dbm, row.readings, minimum) {
+            Ok(suggestion) => (Some(suggestion), None),
+            Err(reason) => (None, Some(reason)),
+        };
+        Normal {
+            interface_id: row.interface_id,
+            port: row.port,
+            if_alias: row.if_alias,
+            device_name: row.device_name,
+            rx_power_dbm: row.rx_power_dbm,
+            has_limits: row.has_limits,
+            readings: row.readings,
+            normal_dbm: row.normal_dbm,
+            suggestion,
+            unsuggested,
+        }
+    });
+    Ok(Json(normals.collect()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limits_follow_the_normal_level_but_stay_reachable() {
+        let limits = |normal, minimum| {
+            suggest(Some(normal), 12, minimum).map(|s| (s.rx_warn_low_dbm, s.rx_crit_low_dbm))
+        };
+        assert_eq!(limits(-6.2, Some(-14.0)), Ok((-9.2, -12.2)));
+        // Kritis di bawah kemampuan SFP tidak pernah tercapai: port sudah putus lebih dulu.
+        assert_eq!(limits(-9.2, Some(-14.0)), Ok((-12.2, -14.0)));
+        assert_eq!(limits(-11.0, Some(-14.0)), Ok((-14.0, -14.0)));
+        assert_eq!(limits(-11.1, Some(-14.0)), Err(Unsuggested::NearMinimum));
+        assert_eq!(limits(-21.0, None), Ok((-24.0, -27.0)));
+        assert_eq!(suggest(Some(-6.0), 11, None), Err(Unsuggested::FewReadings));
+        assert_eq!(suggest(None, 0, None), Err(Unsuggested::FewReadings));
+    }
+
+    #[test]
+    fn the_minimum_depends_on_speed_and_fibre() {
+        const G: i64 = 1_000_000_000;
+        assert_eq!(minimum(Some(G), Some(1310.0)), Some(-19.0));
+        assert_eq!(minimum(Some(G), Some(850.0)), Some(-17.0));
+        assert_eq!(minimum(Some(10 * G), None), Some(-14.0));
+        assert_eq!(minimum(Some(10 * G), Some(850.0)), Some(-9.5));
+        assert_eq!(minimum(Some(25 * G), Some(1310.0)), None);
+        assert_eq!(minimum(None, Some(1310.0)), None);
+    }
+}

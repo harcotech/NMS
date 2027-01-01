@@ -1,14 +1,16 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Zap } from 'lucide-react'
+import { WandSparkles, Zap } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
 
+import { AutoLimitsDialog } from '@/components/auto-limits-dialog'
 import { Pagination, SelectField } from '@/components/fields'
 import { OpticsCard } from '@/components/optics-card'
 import { ALL, PopFilter } from '@/components/pop-filter'
 import { EmptyState, QueryView } from '@/components/states'
 import { LinkBadge, OpticalBadge } from '@/components/status'
 import { TimeBar } from '@/components/time-bar'
+import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import {
@@ -20,6 +22,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { api, type OpticalStatus, type OpticsPort, type Page } from '@/lib/api'
+import { usePermissions } from '@/lib/auth'
 import { useDebounced } from '@/lib/debounce'
 import { dbm, number } from '@/lib/format'
 import { useTimeRange } from '@/lib/time-range'
@@ -39,6 +42,8 @@ export function OpticsPage() {
   const [pop, setPop] = useState(ALL)
   const [offset, setOffset] = useState(0)
   const [selected, setSelected] = useState<string>()
+  const [filling, setFilling] = useState(false)
+  const { operate } = usePermissions()
   const time = useTimeRange()
   const term = useDebounced(search.trim())
   const query = useQuery({
@@ -63,7 +68,15 @@ export function OpticsPage() {
   const filtered = term !== '' || status !== 'all' || pop !== ALL
   return (
     <>
-      <h1 className="text-2xl font-semibold tracking-tight">Redaman SFP</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-2xl font-semibold tracking-tight">Redaman SFP</h1>
+        {operate && (
+          <Button variant="outline" onClick={() => setFilling(true)}>
+            <WandSparkles aria-hidden /> Isi batas otomatis
+          </Button>
+        )}
+      </div>
+      {filling && <AutoLimitsDialog onClose={() => setFilling(false)} />}
       <div className="flex flex-wrap gap-2">
         <Input
           type="search"
