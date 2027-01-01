@@ -1,4 +1,4 @@
-import { type PointerEvent, type ReactNode, useMemo, useState } from 'react'
+import { type CSSProperties, type PointerEvent, type ReactNode, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 
 import { axisTime, duration, stamp } from '@/lib/format'
@@ -58,16 +58,24 @@ export function StateTimeline({
   const shown = ORDER.filter((status) => rows.some(({ list }) => list.some((span) => span.status === status)))
   return (
     <div className="@container flex flex-1 flex-col">
-      <ul className="space-y-2 @3xl:space-y-1">
+      {/* Bila panel di sebelahnya lebih tinggi, barisnya merenggang sedikit, bukan menyisakan ruang kosong. */}
+      <ul
+        className="flex flex-col gap-2 @2xl:grow @2xl:gap-1 @2xl:*:grow @2xl:max-h-[calc(var(--rows)*2.75rem)]"
+        style={{ '--rows': rows.length + rows.filter(({ detail }) => detail).length / 2 } as CSSProperties}
+      >
         {rows.map(({ id, name, to: href, list, label, aside, detail }) => (
           <li
             key={id}
-            className="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-0.5 @3xl:grid-cols-[12rem_1fr_12rem]"
+            className="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-0.5 @2xl:grid-cols-[10rem_1fr_11.5rem] @4xl:grid-cols-[12rem_1fr_12rem]"
           >
-            <Link to={href} className="min-w-0 font-medium wrap-anywhere hover:underline">
+            <Link
+              to={href}
+              title={name}
+              className="min-w-0 font-medium wrap-anywhere hover:underline @2xl:truncate"
+            >
               {name}
             </Link>
-            <div className="text-right text-xs text-muted-foreground tabular-nums @3xl:order-1">{aside}</div>
+            <div className="text-right text-xs text-muted-foreground tabular-nums @2xl:order-1">{aside}</div>
             <Band
               label={`${name}: ${label}`}
               labels={labels}
@@ -82,7 +90,7 @@ export function StateTimeline({
         ))}
       </ul>
       <div
-        className="mt-1 flex justify-between text-xs text-muted-foreground tabular-nums @3xl:mx-[13rem]"
+        className="mt-1 flex justify-between text-xs text-muted-foreground tabular-nums @2xl:mr-[12.5rem] @2xl:ml-[11rem] @4xl:mx-[13rem]"
         aria-hidden
       >
         {TICKS.map((tick) => (
@@ -134,7 +142,7 @@ function Band({
     <div
       role="img"
       aria-label={label}
-      className="relative col-span-full flex h-7 items-center gap-px @lg:gap-0.5 @3xl:col-span-1"
+      className="relative col-span-full flex h-7 items-center gap-px @lg:gap-0.5 @2xl:col-span-1 @2xl:gap-px @4xl:gap-0.5"
       onPointerMove={point}
       onPointerDown={point}
       // Di layar sentuh keterangannya tetap terbuka setelah jari diangkat.

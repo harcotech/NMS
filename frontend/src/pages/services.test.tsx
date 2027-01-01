@@ -177,7 +177,9 @@ it('admin memilih Netwatch yang belum dipantau', async () => {
   await user.click(await screen.findByRole('button', { name: 'Dari MikroTik' }))
   const box = async (name: RegExp) => (await screen.findByRole('checkbox', { name })) as HTMLInputElement
   expect((await box(/Ganda.*Beri nama berbeda/)).disabled).toBe(true)
-  expect((await box(/Google DNS.*Sudah dipantau/)).disabled).toBe(true)
+  // Yang sudah dipantau cukup disebut, tidak bisa dipilih lagi.
+  expect(screen.getByText('Sudah dipantau: Google DNS')).toBeTruthy()
+  expect(screen.queryByRole('checkbox', { name: /Google DNS/ })).toBeNull()
   const button = () => screen.getByRole('button', { name: /^Pantau/ }) as HTMLButtonElement
   expect(button().disabled).toBe(true)
   await user.click(await box(/Meta/))

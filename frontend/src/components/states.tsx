@@ -42,6 +42,16 @@ export function EmptyState({
   )
 }
 
+/** Keadaan kosong yang wajar, cukup satu baris. */
+export function Quiet({ icon: Icon, children }: { icon: LucideIcon; children: ReactNode }) {
+  return (
+    <p className="flex items-center gap-2 text-sm text-muted-foreground">
+      <Icon className="size-4 shrink-0" aria-hidden />
+      {children}
+    </p>
+  )
+}
+
 export function LoadingRows({ rows = 5 }: { rows?: number }) {
   return (
     <div role="status" aria-label="Memuat" className="space-y-3 p-4">

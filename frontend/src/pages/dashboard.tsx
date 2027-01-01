@@ -6,6 +6,7 @@ import {
   CircleCheck,
   Globe,
   type LucideIcon,
+  MapPin,
   MessageCircleWarning,
   Network,
   Plus,
@@ -22,8 +23,8 @@ import { HealthPanel } from '@/components/health-panel'
 import { LinkTimeline } from '@/components/link-timeline'
 import { OpticsGauges } from '@/components/optics-gauges'
 import { ServiceLatency, ServiceStatus } from '@/components/service-panels'
-import { EmptyState, QueryView } from '@/components/states'
-import { BAD, SeverityBadge } from '@/components/status'
+import { EmptyState, QueryView, Quiet } from '@/components/states'
+import { BAD, SeverityRow } from '@/components/status'
 import { TimeBar } from '@/components/time-bar'
 import { TotalTraffic, TrafficSpark } from '@/components/total-traffic'
 import { Button } from '@/components/ui/button'
@@ -36,10 +37,11 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { type Alert, api, type Page, type StatusCounts, type Summary } from '@/lib/api'
+import { type Alert, api, type Page, type Summary } from '@/lib/api'
 import { usePermissions } from '@/lib/auth'
-import { useSummary } from '@/lib/summary'
 import { ago, alertUrl, bps, number } from '@/lib/format'
+import { useOptics } from '@/lib/optics'
+import { useSummary } from '@/lib/summary'
 import { useTimeRange } from '@/lib/time-range'
 
 /** Tampilan panel padat; berlaku untuk semua kartu di dashboard. */
@@ -47,6 +49,8 @@ const PANELS =
   'space-y-3 **:data-[slot=card]:rounded-lg **:data-[slot=card]:[--card-spacing:--spacing(3)] **:data-[slot=card-title]:text-sm'
 /** Panel berdampingan di layar lebar. Panel yang tidak tampil memberi tempatnya ke sebelahnya. */
 const ROW = 'flex flex-col gap-3 *:min-w-0 xl:flex-row xl:*:flex-1'
+/** Dua kolom. Panel yang tidak tampil dilewati, dan panel terakhir yang sendirian memenuhi barisnya. */
+const PAIRS = 'grid grid-cols-1 gap-3 *:min-w-0 xl:grid-cols-2 xl:[&>*:last-child:nth-child(odd)]:col-span-2'
 
 export function DashboardPage() {
   const summary = useSummary()
@@ -89,33 +93,58 @@ export function DashboardPage() {
             <div className="*:h-full xl:col-span-2">
               <ServiceStatus range={time.range} />
             </div>
-            <ActiveAlerts />
+            <div className="flex flex-col gap-3 *:last:grow">
+              <ActiveAlerts />
+              <Ticker />
+              {data && <SystemStatus data={data} />}
+            </div>
           </div>
           <div className={ROW}>
             <ServiceLatency time={time} />
             <TotalTraffic time={time} />
           </div>
-          <div className={ROW}>
+          <div className={`empty:hidden ${ROW}`}>
             <LinkBoard />
             <LinkTimeline range={time.range} />
           </div>
-          <div className={ROW}>
-            <OpticsGauges />
+          <OpticsGauges />
+          <div className={PAIRS}>
             <HealthPanel />
-          </div>
-          {data && (
-            <div className={ROW}>
-              <DeviceStatus counts={data.devices} />
-              <PopStatus pops={data.pops} />
-              <SystemStatus data={data} />
-            </div>
-          )}
-          <div className={ROW}>
             {data && <TopInterfaces rows={data.top_interfaces} />}
-            <Ticker />
+            {data && <PopStatus pops={data.pops} />}
           </div>
+          {data && <NotYet data={data} />}
         </>
       )}
+    </div>
+  )
+}
+
+/** Yang belum ada datanya cukup disebut di satu baris, bukan sebagai panel kosong. */
+function NotYet({ data }: { data: Summary }) {
+  const { admin } = usePermissions()
+  const optics = useOptics()
+  const parts = [
+    { empty: data.links.total === 0, to: '/links', icon: Cable, label: 'Jalur', hint: 'pasangkan port antar-switch' },
+    { empty: optics.data?.length === 0, to: '/optics', icon: Zap, label: 'Redaman SFP', hint: 'terisi otomatis dari switch' },
+    // Halaman POP hanya untuk admin.
+    { empty: admin && data.pops.total === 0, to: '/pops', icon: MapPin, label: 'POP', hint: 'kelompokkan perangkat per lokasi' },
+  ].filter(({ empty }) => empty)
+  if (parts.length === 0) return null
+  return (
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-dashed px-3 py-2.5 text-xs text-muted-foreground">
+      <span>Belum ada data:</span>
+      {parts.map(({ to, icon: Icon, label, hint }) => (
+        <span key={to} className="flex items-center gap-1.5">
+          <Icon className="size-3.5 shrink-0" aria-hidden />
+          <span>
+            <Link to={to} className="font-medium text-foreground hover:underline">
+              {label}
+            </Link>
+            , {hint}
+          </span>
+        </span>
+      ))}
     </div>
   )
 }
@@ -124,7 +153,7 @@ function ActiveAlerts() {
   const alerts = useQuery({
     queryKey: ['alerts', 'recent'],
     queryFn: async () => {
-      const params = { status: 'active', limit: 8 }
+      const params = { status: 'active', limit: 5 }
       return (await api.get<Page<Alert>>('/alerts', { params })).data
     },
   })
@@ -139,17 +168,17 @@ function ActiveAlerts() {
         <QueryView query={alerts}>
           {({ items, total }) =>
             items.length === 0 ? (
-              <EmptyState icon={CircleCheck} title="Tidak ada alert aktif" />
+              <Quiet icon={CircleCheck}>Tidak ada alert aktif</Quiet>
             ) : (
               <>
                 <ul className="divide-y text-sm">
                   {items.map((alert) => (
-                    <li key={alert.id} className="flex flex-wrap items-center gap-2 py-2">
-                      <SeverityBadge severity={alert.severity} />
-                      <Link to={alertUrl(alert)} className="min-w-0 wrap-anywhere hover:underline">
-                        {alert.message}
-                      </Link>
-                      <span className="ml-auto text-muted-foreground">{ago(alert.triggered_at)}</span>
+                    <li key={alert.id} className="py-2 first:pt-0">
+                      <SeverityRow severity={alert.severity} note={ago(alert.triggered_at)}>
+                        <Link to={alertUrl(alert)} className="hover:underline">
+                          {alert.message}
+                        </Link>
+                      </SeverityRow>
                     </li>
                   ))}
                 </ul>
@@ -233,44 +262,14 @@ const COLOR = {
 type Shares = Partial<Record<keyof typeof COLOR, number>>
 
 /** Perbandingan jumlah dalam satu garis. Tanpa isi, yang tampil hanya dasarnya. */
-function ShareBar({ shares, className }: { shares: Shares; className: string }) {
+function ShareBar({ shares }: { shares: Shares }) {
   return (
-    <div className={`flex gap-0.5 overflow-hidden bg-muted ${className}`} aria-hidden>
+    <div className="flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-muted" aria-hidden>
       {(Object.keys(COLOR) as (keyof typeof COLOR)[]).map((look) => {
         const count = shares[look] ?? 0
         return count > 0 && <div key={look} className={COLOR[look]} style={{ flexGrow: count }} />
       })}
     </div>
-  )
-}
-
-function DeviceStatus({ counts }: { counts: StatusCounts }) {
-  const parts = [
-    { label: 'Up', look: 'up' },
-    { label: 'Down', look: 'down' },
-    { label: 'Belum diketahui', look: 'unknown' },
-    { label: 'Nonaktif', look: 'disabled' },
-  ] as const
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>
-          <h2>Status perangkat</h2>
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <ShareBar shares={counts} className="h-3 rounded" />
-        <dl className="space-y-2 text-sm">
-          {parts.map(({ label, look }) => (
-            <div key={look} className="flex items-center gap-2">
-              <span className={`size-2.5 rounded-full ${COLOR[look]}`} aria-hidden />
-              <dt className="text-muted-foreground">{label}</dt>
-              <dd className="ml-auto font-medium tabular-nums">{number(counts[look])}</dd>
-            </div>
-          ))}
-        </dl>
-      </CardContent>
-    </Card>
   )
 }
 
@@ -420,16 +419,16 @@ function Kpi({
             </span>
             {label}
           </dt>
-          <dd className={`mt-2 text-3xl leading-none font-semibold whitespace-nowrap tabular-nums ${look.value}`}>
+          <dd className={`mt-2 text-2xl leading-none font-semibold whitespace-nowrap tabular-nums ${look.value}`}>
             {value}
-            {total !== undefined && <span className="text-lg font-medium text-muted-foreground"> / {total}</span>}
+            {total !== undefined && <span className="text-base font-medium text-muted-foreground"> / {total}</span>}
           </dd>
-          <dd className="mt-2 text-xs text-muted-foreground">{note}</dd>
+          <dd className="mt-1.5 text-xs text-muted-foreground">{note}</dd>
         </div>
         {children && <dd className="mt-auto">{children}</dd>}
         {shares && (
           <dd className="mt-auto px-3 pb-3">
-            <ShareBar shares={shares} className="h-1.5 rounded-full" />
+            <ShareBar shares={shares} />
           </dd>
         )}
       </div>

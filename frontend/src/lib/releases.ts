@@ -13,6 +13,16 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.10.5',
+    date: '2 Jan 2027',
+    title: 'Dashboard lebih rapi, dan pantauan sosmed',
+    features: [
+      'Dashboard tanpa kotak kosong: panel yang belum ada datanya cukup disebut di satu baris, dan keadaan NMS tampil di samping status layanan.',
+      'Redaman SFP tampil sebaris penuh dengan nama port yang utuh.',
+      'Jendela "Dari MikroTik" menyediakan TikTok, YouTube, Instagram, Facebook, dan WhatsApp. Yang sudah ada di router tidak ditawarkan lagi.',
+    ],
+  },
+  {
     version: 'v1.10.4',
     date: '2 Jan 2027',
     title: 'Kartu perangkat lebih ringkas',

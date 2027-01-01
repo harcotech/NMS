@@ -12,6 +12,8 @@ import {
   Wrench,
 } from 'lucide-react'
 
+import type { ReactNode } from 'react'
+
 import { Badge } from '@/components/ui/badge'
 import { stamp } from '@/lib/format'
 import { useNow } from '@/lib/now'
@@ -84,6 +86,24 @@ const SEVERITY: Record<Severity, Look> = {
 
 export function SeverityBadge({ severity }: { severity: Severity }) {
   return <StatusBadge {...SEVERITY[severity]} />
+}
+
+/** Untuk daftar yang sempit: ikonnya saja, dan tingkatnya ditulis di `note`. */
+export function SeverityRow({ severity, note, children }: { severity: Severity; note: string; children: ReactNode }) {
+  const { icon: Icon, label, className } = SEVERITY[severity]
+  return (
+    <div className="flex items-start gap-2.5">
+      <span className={`mt-0.5 rounded-md border p-1 ${className}`}>
+        <Icon className="size-3.5" aria-hidden />
+      </span>
+      <div className="min-w-0">
+        <p className="wrap-anywhere">{children}</p>
+        <p className="text-xs text-muted-foreground">
+          {label}, {note}
+        </p>
+      </div>
+    </div>
+  )
 }
 
 const PATH: Record<NetworkLink['status'], Look> = {

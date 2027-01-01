@@ -33,13 +33,8 @@ export function TotalTraffic({ time }: { time: TimeControl }) {
         { label: 'TX tertinggi', value: (p) => bps(p.tx_bps_max) },
       ]}
       empty="Terisi sekali per menit setelah ada interface yang dipantau dan sudah dipoll dua kali."
-    >
-      {() => (
-        <p className="text-xs text-muted-foreground">
-          Jumlah semua interface yang dipantau. Data yang lewat beberapa interface dihitung di masing-masing.
-        </p>
-      )}
-    </SeriesCard>
+      note="Jumlah semua interface yang dipantau; data yang lewat beberapa interface dihitung di masing-masing."
+    />
   )
 }
 

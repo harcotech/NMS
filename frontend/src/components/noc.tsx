@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
-import { Cable, CircleCheck, CircleX, Radio, TriangleAlert } from 'lucide-react'
+import { CircleCheck, CircleX, Radio, TriangleAlert } from 'lucide-react'
 import { Link } from 'react-router'
 
-import { EmptyState, QueryView } from '@/components/states'
+import { QueryView, Quiet } from '@/components/states'
 import { MaintenanceBadge, PathBadge, PopBadge } from '@/components/status'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { api, type Device, fetchAll, type NetworkLink, type Summary } from '@/lib/api'
@@ -17,10 +17,11 @@ function useAllLinks() {
   return useQuery({ queryKey: ['links', 'all'], queryFn: () => fetchAll<NetworkLink>('/links') })
 }
 
-/** Satu kartu per jalur, yang bermasalah lebih dulu. */
+/** Satu kartu per jalur, yang bermasalah lebih dulu. Tidak tampil bila belum ada jalur. */
 export function LinkBoard() {
   const query = useAllLinks()
   const now = useNow()
+  if (query.data?.length === 0) return null
   return (
     <Card>
       <CardHeader>
@@ -30,58 +31,50 @@ export function LinkBoard() {
       </CardHeader>
       <CardContent className="@container">
         <QueryView query={query}>
-          {(links) =>
-            links.length === 0 ? (
-              <EmptyState icon={Cable} title="Belum ada jalur">
-                Pasangkan port antar-switch di halaman{' '}
-                <Link to="/links" className="underline">
-                  Jalur
+          {(links) => (
+            <>
+              <ul className="grid gap-3 @md:grid-cols-2 @4xl:grid-cols-3">
+                {worstFirst(links)
+                  .slice(0, MAX_CARDS)
+                  .map((link) => {
+                    const at = link.down_since ?? link.last_state_change_at
+                    return (
+                      <li
+                        key={link.id}
+                        className={`space-y-2 rounded-lg border border-l-4 p-3 text-sm ${link.enabled ? EDGE[link.status] : EDGE.unknown}`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <Link to={`/links/${link.id}`} className="min-w-0 font-medium break-words hover:underline">
+                            {link.name}
+                          </Link>
+                          <PathBadge status={link.status} enabled={link.enabled} />
+                        </div>
+                        {link.enabled && at && (
+                          <p className="text-xs text-muted-foreground tabular-nums">
+                            {stamp(at)}, {duration(now - Date.parse(at))}
+                          </p>
+                        )}
+                        {link.maintenance_until && <MaintenanceBadge until={link.maintenance_until} />}
+                      </li>
+                    )
+                  })}
+              </ul>
+              {links.length > MAX_CARDS && (
+                <Link to="/links" className="mt-3 inline-block text-sm hover:underline">
+                  Lihat semua {links.length} jalur
                 </Link>
-                .
-              </EmptyState>
-            ) : (
-              <>
-                <ul className="grid gap-3 @md:grid-cols-2 @4xl:grid-cols-3">
-                  {worstFirst(links)
-                    .slice(0, MAX_CARDS)
-                    .map((link) => {
-                      const at = link.down_since ?? link.last_state_change_at
-                      return (
-                        <li
-                          key={link.id}
-                          className={`space-y-2 rounded-lg border border-l-4 p-3 text-sm ${link.enabled ? EDGE[link.status] : EDGE.unknown}`}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <Link to={`/links/${link.id}`} className="min-w-0 font-medium break-words hover:underline">
-                              {link.name}
-                            </Link>
-                            <PathBadge status={link.status} enabled={link.enabled} />
-                          </div>
-                          {link.enabled && at && (
-                            <p className="text-xs text-muted-foreground tabular-nums">
-                              {stamp(at)}, {duration(now - Date.parse(at))}
-                            </p>
-                          )}
-                          {link.maintenance_until && <MaintenanceBadge until={link.maintenance_until} />}
-                        </li>
-                      )
-                    })}
-                </ul>
-                {links.length > MAX_CARDS && (
-                  <Link to="/links" className="mt-3 inline-block text-sm hover:underline">
-                    Lihat semua {links.length} jalur
-                  </Link>
-                )}
-              </>
-            )
-          }
+              )}
+            </>
+          )}
         </QueryView>
       </CardContent>
     </Card>
   )
 }
 
+/** Tidak tampil bila belum ada POP. */
 export function PopStatus({ pops }: { pops: Summary['pops'] }) {
+  if (pops.items.length === 0) return null
   return (
     <Card>
       <CardHeader>
@@ -89,24 +82,20 @@ export function PopStatus({ pops }: { pops: Summary['pops'] }) {
           <h2>Status POP</h2>
         </CardTitle>
       </CardHeader>
-      <CardContent>
-        {pops.items.length === 0 ? (
-          <EmptyState title="Belum ada POP" />
-        ) : (
-          <ul className="max-h-72 divide-y overflow-y-auto text-sm">
-            {pops.items.map((pop) => (
-              <li key={pop.id} className="flex items-center justify-between gap-2 py-2">
-                <span className="min-w-0">
-                  <span className="block truncate font-medium">{pop.name}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {pop.devices_up} dari {pop.devices} perangkat up
-                  </span>
+      <CardContent className="@container">
+        <ul className="grid max-h-72 gap-2 overflow-y-auto text-sm @2xl:grid-cols-2 @5xl:grid-cols-3">
+          {pops.items.map((pop) => (
+            <li key={pop.id} className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2">
+              <span className="min-w-0">
+                <span className="block truncate font-medium">{pop.name}</span>
+                <span className="text-xs text-muted-foreground">
+                  {pop.devices_up} dari {pop.devices} perangkat up
                 </span>
-                <PopBadge status={pop.status} />
-              </li>
-            ))}
-          </ul>
-        )}
+              </span>
+              <PopBadge status={pop.status} />
+            </li>
+          ))}
+        </ul>
       </CardContent>
     </Card>
   )
@@ -181,16 +170,18 @@ export function SystemStatus({ data }: { data: Summary }) {
         </CardTitle>
       </CardHeader>
       <CardContent>
-        <ul className="space-y-3 text-sm">
+        <ul className="space-y-2 text-sm">
           {rows.map(({ label, tone, text, note }) => {
             const { icon: Icon, color } = TONE[tone]
             return (
-              <li key={label} className="flex items-start gap-2">
-                <Icon className={`mt-0.5 size-4 shrink-0 ${color}`} aria-hidden />
+              <li key={label} className="grid grid-cols-[auto_1fr_auto] items-center gap-x-2">
+                <Icon className={`size-4 ${color}`} aria-hidden />
                 <span>
-                  {label}: {text}
-                  {note && <span className="block text-xs text-muted-foreground">{note}</span>}
+                  {label}
+                  <span className="sr-only">: </span>
                 </span>
+                <span className={`text-right ${tone === 'good' ? 'text-muted-foreground' : color}`}>{text}</span>
+                {note && <span className="col-span-2 col-start-2 text-xs text-muted-foreground">{note}</span>}
               </li>
             )
           })}
@@ -213,11 +204,9 @@ export function Ticker() {
       </CardHeader>
       <CardContent>
         {items.length === 0 ? (
-          <EmptyState icon={Radio} title="Belum ada kejadian">
-            Perubahan jalur dan perangkat sejak halaman ini dibuka tampil di sini.
-          </EmptyState>
+          <Quiet icon={Radio}>Belum ada perubahan sejak halaman ini dibuka</Quiet>
         ) : (
-          <ul className="max-h-72 divide-y overflow-y-auto text-sm" aria-live="polite">
+          <ul className="max-h-48 divide-y overflow-y-auto text-sm" aria-live="polite">
             {items.map(({ key, at, event }) => (
               <li key={key} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
                 <time dateTime={new Date(at).toISOString()} className="text-muted-foreground tabular-nums">

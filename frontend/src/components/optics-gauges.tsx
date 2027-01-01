@@ -1,23 +1,19 @@
-import { useQuery } from '@tanstack/react-query'
-import { Zap } from 'lucide-react'
 import { Link } from 'react-router'
 
-import { EmptyState, QueryView } from '@/components/states'
+import { QueryView } from '@/components/states'
 import { OpticalBadge } from '@/components/status'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { fetchAll, type OpticsPort } from '@/lib/api'
+import type { OpticsPort } from '@/lib/api'
 import { ago, dbm, number } from '@/lib/format'
 import { closestToLimit, GAUGE_MAX, GAUGE_MIN, isStale, onArc, type Zone, zones } from '@/lib/gauge'
+import { useOptics } from '@/lib/optics'
 
 const SHOWN = 6
 
+/** Tidak tampil bila belum ada SFP yang terbaca. */
 export function OpticsGauges() {
-  const query = useQuery({
-    queryKey: ['optics', 'dashboard'],
-    // Redaman dibaca worker tiap 5 menit.
-    refetchInterval: 60_000,
-    queryFn: () => fetchAll<OpticsPort>('/optics'),
-  })
+  const query = useOptics()
+  if (query.data?.length === 0) return null
   return (
     <Card>
       <CardHeader>
@@ -25,33 +21,27 @@ export function OpticsGauges() {
           <h2>Redaman SFP (RX)</h2>
         </CardTitle>
       </CardHeader>
-      <CardContent className="@container">
+      <CardContent>
         <QueryView query={query}>
-          {(items) =>
-            items.length === 0 ? (
-              <EmptyState icon={Zap} title="Belum ada data SFP">
-                Terisi otomatis dari switch yang melaporkan DOM/DDM lewat SNMP.
-              </EmptyState>
-            ) : (
-              <>
-                <ul className="grid grid-cols-2 gap-3 @md:grid-cols-3 @4xl:grid-cols-6">
-                  {closestToLimit(items)
-                    .slice(0, SHOWN)
-                    .map((port) => (
-                      <Gauge key={port.interface_id} port={port} />
-                    ))}
-                </ul>
-                <p className="mt-3 flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
-                  Yang bermasalah atau paling dekat ke batasnya lebih dulu.
-                  {items.length > SHOWN && (
-                    <Link to="/optics" className="hover:underline">
-                      Lihat semua {number(items.length)} port
-                    </Link>
-                  )}
-                </p>
-              </>
-            )
-          }
+          {(items) => (
+            <>
+              <ul className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-3">
+                {closestToLimit(items)
+                  .slice(0, SHOWN)
+                  .map((port) => (
+                    <Gauge key={port.interface_id} port={port} />
+                  ))}
+              </ul>
+              <p className="mt-3 flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
+                Yang bermasalah atau paling dekat ke batasnya lebih dulu.
+                {items.length > SHOWN && (
+                  <Link to="/optics" className="hover:underline">
+                    Lihat semua {number(items.length)} port
+                  </Link>
+                )}
+              </p>
+            </>
+          )}
         </QueryView>
       </CardContent>
     </Card>
@@ -70,7 +60,8 @@ const GAP = 0.25
 function Gauge({ port }: { port: OpticsPort }) {
   const { snapshot, device_id, device_name, if_name, if_index, if_alias } = port
   const rx = snapshot.rx_power_dbm
-  const name = `${device_name} ${if_name ?? `#${if_index}`}`
+  const port_name = if_name ?? `#${if_index}`
+  const name = `${device_name} ${port_name}`
   const limits = [
     ['Peringatan', snapshot.rx_warn_low_dbm] as const,
     ['Kritis', snapshot.rx_crit_low_dbm] as const,
@@ -80,12 +71,14 @@ function Gauge({ port }: { port: OpticsPort }) {
     <li className="flex min-w-0 flex-col items-center gap-1 rounded-lg border p-3 text-center">
       <Link
         to={`/devices/${device_id}`}
-        className="w-full truncate font-medium hover:underline"
+        className="w-full hover:underline"
         title={if_alias ? `${name} (${if_alias})` : name}
       >
-        {name}
+        {/* Nama port di baris sendiri, supaya tidak terpotong oleh nama perangkat yang panjang. */}
+        <span className="block truncate text-xs text-muted-foreground">{device_name}</span>{' '}
+        <span className="block truncate font-medium">{port_name}</span>
       </Link>
-      <svg viewBox="0 0 200 124" className="w-full max-w-44" role="img" aria-label={`RX ${name}: ${dbm(rx)}`}>
+      <svg viewBox="0 0 200 124" className="w-full max-w-36" role="img" aria-label={`RX ${name}: ${dbm(rx)}`}>
         {zones(snapshot).map(({ tone, from, to }) => {
           const [ax, ay] = onArc(from === GAUGE_MIN ? from : from + GAP, 82)
           const [bx, by] = onArc(to === GAUGE_MAX ? to : to - GAP, 82)
@@ -113,11 +106,11 @@ function Gauge({ port }: { port: OpticsPort }) {
       </svg>
       <p className="text-lg font-semibold tabular-nums">{dbm(rx)}</p>
       <OpticalBadge status={snapshot.status} rx={rx} />
-      {limits.map(([label, limit]) => (
-        <p key={label} className="text-xs text-muted-foreground tabular-nums">
-          {label} {dbm(limit)}
+      {limits.length > 0 && (
+        <p className="text-xs text-muted-foreground tabular-nums">
+          {limits.map(([label, limit]) => `${label} ${dbm(limit)}`).join(', ')}
         </p>
-      ))}
+      )}
       {isStale(port) && <p className="text-xs text-muted-foreground">Dibaca {ago(snapshot.updated_at)}</p>}
     </li>
   )

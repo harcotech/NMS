@@ -32,13 +32,13 @@ export function HealthPanel() {
             <>
               <ul className="divide-y">
                 {devices.slice(0, SHOWN).map((device) => (
-                  <li key={device.id} className="grid items-center gap-x-6 gap-y-2 py-3 md:grid-cols-[1fr_3fr]">
+                  <li key={device.id} className="grid items-center gap-x-6 gap-y-2 py-2.5 first:pt-0 md:grid-cols-[1fr_3fr]">
                     <Link to={`/devices/${device.id}`} className="text-sm font-medium wrap-anywhere hover:underline">
                       {device.name}
                     </Link>
                     <div className="grid grid-cols-3 gap-4">
                       {readings(device.health).map((reading) => (
-                        <HealthMeter key={reading.label} reading={reading} />
+                        <HealthMeter key={reading.label} reading={reading} compact />
                       ))}
                     </div>
                   </li>

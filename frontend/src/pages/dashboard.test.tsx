@@ -44,10 +44,10 @@ const board: ServiceBoard = {
   ],
 }
 
-it('status layanan tampil walau belum ada perangkat', async () => {
+function open(extra: Record<string, unknown>) {
   api.defaults.adapter = async (config) => {
     await Promise.resolve()
-    const replies: Record<string, unknown> = { '/dashboard/summary': summary, '/dashboard/services': board }
+    const replies: Record<string, unknown> = { '/dashboard/services': board, ...extra }
     const data = replies[config.url ?? ''] ?? { items: [], total: 0 }
     return { status: 200, statusText: '', headers: new AxiosHeaders(), config, data }
   }
@@ -58,6 +58,31 @@ it('status layanan tampil walau belum ada perangkat', async () => {
       </MemoryRouter>
     </QueryClientProvider>,
   )
+}
+
+it('panel tanpa data cukup disebut di satu baris', async () => {
+  open({
+    '/dashboard/summary': { ...summary, devices: { ...none, total: 1, up: 1 } },
+    '/dashboard/devices': [],
+    '/dashboard/link-history': { from: board.from, to: board.to, links: [] },
+    '/dashboard/traffic': { from: board.from, to: board.to, bucket: '5m', points: [] },
+  })
+  expect((await screen.findByRole('link', { name: 'Redaman SFP' })).getAttribute('href')).toBe('/optics')
+  expect(screen.getByRole('link', { name: 'Jalur' }).getAttribute('href')).toBe('/links')
+  const titles = screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)
+  expect(titles).toEqual([
+    'Status layanan',
+    'Alert aktif terbaru',
+    'Kejadian langsung',
+    'Keadaan NMS',
+    'Waktu respons layanan',
+    'Trafik total',
+    'Interface paling sibuk',
+  ])
+})
+
+it('status layanan tampil walau belum ada perangkat', async () => {
+  open({ '/dashboard/summary': summary })
   expect((await screen.findByRole('link', { name: 'Situs pelanggan' })).getAttribute('href')).toBe('/services/1')
   expect(screen.getByRole('img', { name: 'Situs pelanggan: 3 dari 4 pemeriksaan gagal' })).toBeTruthy()
   expect(screen.getByText('25%')).toBeTruthy()

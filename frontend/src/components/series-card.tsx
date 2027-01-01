@@ -37,6 +37,7 @@ export function SeriesCard<T extends { at: string }, S extends Series<T>>({
   empty,
   limits,
   outages,
+  note,
   children,
   time,
   mirrorable = false,
@@ -52,6 +53,8 @@ export function SeriesCard<T extends { at: string }, S extends Series<T>>({
   empty: ReactNode
   limits?: (data: S) => Limit[]
   outages?: (data: S) => [number, number][]
+  /** Keterangan kecil di bawah ringkasan. */
+  note?: string
   children?: (data: S) => ReactNode
   time: TimeControl
   /** Sediakan tampilan RX di atas dan TX di bawah garis nol. */
@@ -93,7 +96,7 @@ export function SeriesCard<T extends { at: string }, S extends Series<T>>({
           compact={compact}
           resets={time.resets}
         />
-        <Summary values={values} look={look} bucket={BUCKET_LABEL[series.bucket]} shaded={outages !== undefined} />
+        <Summary values={values} look={look} bucket={BUCKET_LABEL[series.bucket]} shaded={outages !== undefined} note={note} compact={compact} />
       </>
     )
   }
@@ -131,12 +134,16 @@ export function SeriesCard<T extends { at: string }, S extends Series<T>>({
           </Button>
         </CardAction>
       </CardHeader>
-      <CardContent>
+      <CardContent className={compact ? 'flex flex-1 flex-col' : undefined}>
         <QueryView query={query} loading={<Skeleton className={`${height} w-full`} />}>
           {(series) => (
-            <div className="space-y-4">
+            <div className={compact ? 'flex flex-1 flex-col gap-4' : 'space-y-4'}>
               {children?.(series)}
-              <div className={query.isPlaceholderData ? 'opacity-50' : undefined}>{chart(series)}</div>
+              <div
+                className={`${compact ? 'flex flex-1 flex-col' : ''} ${query.isPlaceholderData ? 'opacity-50' : ''}`}
+              >
+                {chart(series)}
+              </div>
             </div>
           )}
         </QueryView>
@@ -172,7 +179,8 @@ function Chart<T extends { at: string }, S extends Series<T>>({
   resets: number
   ref: Ref<ChartHandle>
 }) {
-  const className = `${compact ? 'h-64' : 'h-80'} w-full`
+  // Di dashboard grafiknya ikut meninggi bila panel di sebelahnya lebih tinggi.
+  const className = compact ? 'w-full shrink-0 grow basis-64' : 'h-80 w-full'
   // Opsi hanya dikirim ulang bila datanya berubah, supaya tooltip yang sedang dibaca tidak terganggu.
   const build = useMemo(() => {
     const points = chartPoints(series, pollIntervalSec, pick)
@@ -208,12 +216,18 @@ function Summary({
   look,
   bucket,
   shaded,
+  note,
+  compact,
 }: {
   values: Picked[]
   look: Look
   bucket: string
   shaded: boolean
+  note: string | undefined
+  compact: boolean
 }) {
+  // Di panel dashboard yang sempit, seperti layar HP, Min dan Maks mengalah supaya tabelnya tidak terpotong.
+  const extra = compact ? 'hidden @md:table-cell' : ''
   const rows = [
     { name: look.names.rx, color: 'bg-chart-1', data: stats(values.map((v) => v.rx), values.map((v) => v.rxMin)) },
     ...(look.names.tx === undefined
@@ -221,14 +235,14 @@ function Summary({
       : [{ name: look.names.tx, color: 'bg-chart-2', data: stats(values.map((v) => v.tx)) }]),
   ]
   return (
-    <div className="mt-2 space-y-1">
-      <Table>
+    <div className="@container mt-2 space-y-1">
+      <Table className="[&_td]:py-1 [&_th]:h-8">
         <TableHeader>
           <TableRow>
             <TableHead>Seri</TableHead>
-            <TableHead className="text-right">Min</TableHead>
+            <TableHead className={`text-right ${extra}`}>Min</TableHead>
             <TableHead className="text-right">Rata-rata</TableHead>
-            <TableHead className="text-right">Maks</TableHead>
+            <TableHead className={`text-right ${extra}`}>Maks</TableHead>
             <TableHead className="text-right">Terakhir</TableHead>
           </TableRow>
         </TableHeader>
@@ -240,7 +254,7 @@ function Summary({
                 {name}
               </TableCell>
               {[data.min, data.avg, data.max, data.last].map((value, index) => (
-                <TableCell key={index} className="text-right">
+                <TableCell key={index} className={`text-right ${index % 2 === 0 ? extra : ''}`}>
                   {look.format(value)}
                 </TableCell>
               ))}
@@ -251,6 +265,7 @@ function Summary({
       <p className="text-xs text-muted-foreground">
         Untuk seluruh rentang, dari rata-rata tiap {bucket}.
         {shaded && ' Arsiran merah: ada pemeriksaan yang gagal.'}
+        {note && ` ${note}`}
       </p>
     </div>
   )

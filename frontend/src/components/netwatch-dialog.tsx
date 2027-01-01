@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Check, CircleCheck, Plus } from 'lucide-react'
 import { useState } from 'react'
 
 import { CopyButton } from '@/components/copy-button'
@@ -6,15 +7,27 @@ import { SelectField } from '@/components/fields'
 import { FormDialog } from '@/components/form-dialog'
 import { InlineError, QueryView } from '@/components/states'
 import { ServiceBadge } from '@/components/status'
+import { Button } from '@/components/ui/button'
 import { api, errorMessage, fieldErrors, type NetwatchProbe, type NetwatchRouter } from '@/lib/api'
 import { probeTarget } from '@/lib/services'
 
-/** Diuji di RouterOS 7.25.3. Ping dan port di sana hanya menerima alamat IP, jadi domainnya dicari dulu. */
-const COMMANDS = `/tool netwatch add name="Google DNS" host=8.8.8.8 type=icmp interval=10s thr-avg=150ms thr-loss-percent=30
-/tool netwatch add name="Cloudflare DNS" host=1.1.1.1 type=icmp interval=10s thr-avg=150ms thr-loss-percent=30
-/tool netwatch add name="Cari nama di DNS" host=google.com type=dns dns-server=8.8.8.8 interval=10s
-/tool netwatch add name="Meta" host=[:resolve facebook.com] type=icmp interval=10s thr-avg=150ms thr-loss-percent=30
-/tool netwatch add name="WhatsApp" host=[:resolve web.whatsapp.com] type=tcp-conn port=443 interval=10s`
+const PING = 'type=icmp interval=10s thr-avg=150ms thr-loss-percent=30'
+
+/**
+ * Diuji di RouterOS 7.25.3. Ping dan port di sana hanya menerima alamat IP, jadi domainnya dicari dulu.
+ * `https-get` sengaja tidak dipakai: ada laporan CPU router naik terus karenanya.
+ */
+const TARGETS: { name: string; former?: string; probe: string }[] = [
+  { name: 'TikTok', probe: `host=[:resolve www.tiktok.com] ${PING}` },
+  { name: 'YouTube', probe: `host=[:resolve www.youtube.com] ${PING}` },
+  { name: 'Instagram', probe: `host=[:resolve www.instagram.com] ${PING}` },
+  // Namanya dulu "Meta" di contoh perintah.
+  { name: 'Facebook', former: 'Meta', probe: `host=[:resolve facebook.com] ${PING}` },
+  { name: 'WhatsApp', probe: 'host=[:resolve web.whatsapp.com] type=tcp-conn port=443 interval=10s' },
+  { name: 'Google DNS', probe: `host=8.8.8.8 ${PING}` },
+  { name: 'Cloudflare DNS', probe: `host=1.1.1.1 ${PING}` },
+  { name: 'Cari nama di DNS', probe: 'host=google.com type=dns dns-server=8.8.8.8 interval=10s' },
+]
 
 /** Pilih Netwatch yang sudah ada di MikroTik untuk dipantau. */
 export function NetwatchDialog({ onClose }: { onClose: () => void }) {
@@ -29,6 +42,7 @@ export function NetwatchDialog({ onClose }: { onClose: () => void }) {
   })
   const router = query.data?.find((r) => r.id === chosen) ?? query.data?.[0]
   const picked = router?.probes.filter((p) => keys.includes(p.key) && available(p)).map((p) => p.key) ?? []
+  const waiting = router?.probes.filter(({ service_id }) => service_id === null) ?? []
   const save = useMutation({
     mutationFn: () => api.post('/services/netwatch', { device_id: router?.id, keys: picked }),
     onSuccess: async () => {
@@ -66,13 +80,15 @@ export function NetwatchDialog({ onClose }: { onClose: () => void }) {
               />
               {router.probes.length === 0 ? (
                 <p className="text-sm">
-                  Belum ada Netwatch yang terbaca di router ini. Jalankan perintah di bawah, lalu tunggu sekitar 15 detik.
-                  RouterOS harus 7.25 ke atas.
+                  Belum ada Netwatch yang terbaca di router ini. RouterOS harus 7.25 ke atas.
                 </p>
               ) : (
+                <Watched probes={router.probes.filter(({ service_id }) => service_id !== null)} />
+              )}
+              {waiting.length > 0 && (
                 <fieldset className="space-y-2">
-                  <legend className="mb-1.5 text-sm font-medium">Netwatch di router ini</legend>
-                  {router.probes.map((probe) => (
+                  <legend className="mb-1.5 text-sm font-medium">Pilih yang mau dipantau</legend>
+                  {waiting.map((probe) => (
                     <Choice
                       key={probe.key}
                       probe={probe}
@@ -84,15 +100,7 @@ export function NetwatchDialog({ onClose }: { onClose: () => void }) {
                   ))}
                 </fieldset>
               )}
-              <details open={router.probes.length === 0} className="text-sm">
-                <summary className="cursor-pointer font-medium">Contoh perintah untuk terminal MikroTik</summary>
-                <div className="mt-2 space-y-2">
-                  <pre className="max-h-48 overflow-auto rounded-lg border bg-muted/50 p-3 text-xs whitespace-pre">
-                    {COMMANDS}
-                  </pre>
-                  <CopyButton text={COMMANDS} label="Salin perintah" />
-                </div>
-              </details>
+              <AddTargets key={router.id} router={router} />
             </>
           )
         }
@@ -104,7 +112,66 @@ export function NetwatchDialog({ onClose }: { onClose: () => void }) {
   )
 }
 
+/** Tujuan siap pakai yang belum ada di router ini. NMS tidak menulis ke MikroTik, jadi perintahnya ditempel pengguna. */
+function AddTargets({ router }: { router: NetwatchRouter }) {
+  const [skipped, setSkipped] = useState<string[]>([])
+  const missing = TARGETS.filter(({ name, former }) => !router.probes.some(({ key }) => key === name || key === former))
+  const wanted = missing.filter(({ name }) => !skipped.includes(name))
+  const commands = wanted.map(({ name, probe }) => `/tool netwatch add name="${name}" ${probe}`).join('\n')
+  if (missing.length === 0) return null
+  return (
+    <section className="space-y-3 rounded-lg border bg-muted/30 p-3 text-sm">
+      <div>
+        <h3 className="font-medium">Tambah tujuan di {router.name}</h3>
+        <p className="text-xs text-muted-foreground">
+          Salin perintahnya ke terminal {router.name}. Sekitar 15 detik kemudian tujuannya muncul di daftar untuk dipilih.
+        </p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {missing.map(({ name }) => {
+          const on = !skipped.includes(name)
+          return (
+            <Button
+              key={name}
+              type="button"
+              size="sm"
+              variant={on ? 'secondary' : 'outline'}
+              aria-pressed={on}
+              className={on ? '' : 'text-muted-foreground'}
+              onClick={() => setSkipped(on ? [...skipped, name] : skipped.filter((other) => other !== name))}
+            >
+              {on ? <Check aria-hidden /> : <Plus aria-hidden />} {name}
+            </Button>
+          )
+        })}
+      </div>
+      {wanted.length > 0 && (
+        <>
+          <details>
+            <summary className="cursor-pointer text-xs text-muted-foreground">Lihat perintahnya</summary>
+            <pre className="mt-2 max-h-48 overflow-auto rounded-lg border bg-muted/50 p-3 text-xs whitespace-pre">
+              {commands}
+            </pre>
+          </details>
+          {/* `key`: tulisan "Tersalin" tidak boleh bertahan setelah pilihannya berubah. */}
+          <CopyButton key={commands} text={commands} label={`Salin perintah (${wanted.length} tujuan)`} />
+        </>
+      )}
+    </section>
+  )
+}
+
 const available = (probe: NetwatchProbe) => !probe.ambiguous && probe.service_id === null
+
+function Watched({ probes }: { probes: NetwatchProbe[] }) {
+  if (probes.length === 0) return null
+  return (
+    <p className="flex items-start gap-2 text-sm text-muted-foreground">
+      <CircleCheck className="mt-0.5 size-4 shrink-0 text-green-700 dark:text-green-400" aria-hidden />
+      <span className="wrap-anywhere">Sudah dipantau: {probes.map(({ key }) => key).join(', ')}</span>
+    </p>
+  )
+}
 
 function Choice({
   probe,
@@ -116,9 +183,7 @@ function Choice({
   onChange: (checked: boolean) => void
 }) {
   const enabled = available(probe)
-  const note = probe.ambiguous
-    ? 'Ada beberapa Netwatch dengan nama ini. Beri nama berbeda di MikroTik.'
-    : probe.service_id && 'Sudah dipantau'
+  const note = probe.ambiguous && 'Ada beberapa Netwatch dengan nama ini. Beri nama berbeda di MikroTik.'
   return (
     <label
       className={`flex items-center gap-3 rounded-lg border p-3 text-sm ${enabled ? 'cursor-pointer hover:bg-accent/50' : 'opacity-60'}`}
