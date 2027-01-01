@@ -124,6 +124,9 @@ pemeriksaan tidak dikirim.
 - `device_id` bernilai `null` bila pengirimnya belum terdaftar. `received_at` waktu NMS; `source_timestamp` jam perangkat.
 
 ## CPU, RAM, dan suhu
+- `severity` berasal dari prioritas syslog. Format bawaan MikroTik tidak punya prioritas, jadi tingkatnya dibaca dari topik di awal
+  pesan: `critical` 2, `error` 3, `warning` 4, `info` 6, `debug` 7. `null` bila keduanya tidak ada.
+- `event`: `link_down` atau `link_up` bila log itu mengabarkan port.
 
 - `health` di jawaban perangkat berisi `cpu_percent`, `memory_percent`, `temperature_c` (sensor terpanas di luar modul SFP),
   dan batas alert-nya: `cpu_limit`, `memory_limit`, `temperature_limit`.

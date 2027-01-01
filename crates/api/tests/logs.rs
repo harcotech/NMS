@@ -38,6 +38,29 @@ async fn seed(db: &PgPool) -> TestResult {
     Ok(())
 }
 
+/// Log RouterOS yang tersimpan sebelum topiknya dibaca.
+#[sqlx::test(migrations = "../../migrations")]
+async fn stored_topics_become_severities(db: PgPool) -> TestResult {
+    maintain_device_logs(&db, 14).await?;
+    sqlx::query(
+        "INSERT INTO device_logs (source_ip, severity, message)
+         SELECT '192.0.2.1', severity, message FROM (VALUES
+             (NULL::smallint, 'system,error,critical login failure'), (NULL, 'interface,info ether1 link down'),
+             (NULL, 'bridge,stp berubah'), (NULL, 'Halo, info biasa'), (4, 'system,info sudah ada'))
+             AS t (severity, message)",
+    )
+    .execute(&db)
+    .await?;
+    sqlx::raw_sql(include_str!("../../../migrations/0027_log_topics.sql"))
+        .execute(&db)
+        .await?;
+    let rows: Vec<Option<i16>> = sqlx::query_scalar("SELECT severity FROM device_logs ORDER BY id")
+        .fetch_all(&db)
+        .await?;
+    assert_eq!(rows, [Some(2), Some(6), None, None, Some(4)]);
+    Ok(())
+}
+
 /// Rentang yang memuat semua log uji, kapan pun test dijalankan.
 fn whole_day() -> String {
     let start = OffsetDateTime::now_utc().date();

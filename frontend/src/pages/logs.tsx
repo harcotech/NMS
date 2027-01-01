@@ -1,26 +1,21 @@
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query'
 import { Pause, Play, ScrollText } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
-import { Link } from 'react-router'
 
 import { SelectField } from '@/components/fields'
+import { LogList } from '@/components/log-list'
 import { ALL, PopFilter } from '@/components/pop-filter'
 import { EmptyState, InlineError, QueryView } from '@/components/states'
-import { BAD, PLAIN, WARN } from '@/components/status'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { api, type Device, type DeviceLog, fetchAll, type LogPage } from '@/lib/api'
 import { useDebounced } from '@/lib/debounce'
-import { stamp } from '@/lib/format'
-import { useLogTopic } from '@/lib/live'
+import { LIVE, useLive, useLogTopic } from '@/lib/live'
 
 const LIMIT = 100
 /** Dianggap masih mengikuti log terbaru bila sejauh ini dari bawah. */
 const BOTTOM_PX = 40
-/** Tingkat syslog, RFC 5424. */
-const LEVELS = ['Darurat', 'Siaga', 'Kritis', 'Error', 'Peringatan', 'Pemberitahuan', 'Info', 'Debug']
 const SEVERITIES = [
   { value: ALL, label: 'Semua tingkat' },
   { value: '3', label: 'Error dan lebih gawat' },
@@ -100,6 +95,8 @@ function Tail({ filter, hours }: { filter: Record<string, string>; hours: number
   /** Jarak dari bawah yang dipertahankan saat log lama disisipkan di atas. */
   const fromBottom = useRef(0)
   useLogTopic(live)
+  const connection = useLive((s) => s.status)
+  const following = live && connection === 'open'
   const query = useQuery({
     queryKey: ['logs', filter, hours],
     enabled: live,
@@ -141,8 +138,10 @@ function Tail({ filter, hours }: { filter: Record<string, string>; hours: number
   return (
     <Card className="gap-0 py-0">
       <div className="flex flex-wrap items-center gap-2 border-b p-3 text-sm">
-        <span role="status" className="text-muted-foreground">
-          {live ? 'Log baru tampil otomatis di bawah.' : 'Dijeda. Log baru tetap disimpan.'}
+        <span role="status" className="flex items-center gap-2 text-muted-foreground">
+          <span className={`size-2 shrink-0 rounded-full ${following ? 'bg-[#0ca30c]' : 'bg-slate-400'}`} aria-hidden />
+          {!live && 'Dijeda. Log baru tetap disimpan.'}
+          {live && (following ? 'Log baru tampil otomatis di bawah.' : LIVE[connection])}
         </span>
         <Button
           className="ml-auto"
@@ -193,49 +192,11 @@ function Tail({ filter, hours }: { filter: Record<string, string>; hours: number
                 </div>
               )}
               <InlineError error={more.error} />
-              <ul className="divide-y text-sm">
-                {rows.map((log) => (
-                  <Row key={log.id} log={log} />
-                ))}
-              </ul>
+              <LogList logs={rows} />
             </div>
           )
         }}
       </QueryView>
     </Card>
-  )
-}
-
-function Row({ log }: { log: DeviceLog }) {
-  const tone = log.severity == null || log.severity > 4 ? PLAIN : log.severity === 4 ? WARN : BAD
-  const place = [log.pop_name, log.source_ip].filter(Boolean).join(', ')
-  return (
-    <li className="grid gap-x-3 gap-y-1 px-3 py-1.5 md:grid-cols-[10.5rem_11rem_7.5rem_1fr]">
-      <time
-        dateTime={log.received_at}
-        className="text-muted-foreground tabular-nums"
-        title={log.source_timestamp ? `Jam perangkat: ${stamp(log.source_timestamp)}` : undefined}
-      >
-        {stamp(log.received_at)}
-      </time>
-      <span className="min-w-0 truncate" title={place}>
-        {log.device_id ? (
-          <Link to={`/devices/${log.device_id}`} className="hover:underline">
-            {log.device_name}
-          </Link>
-        ) : (
-          `${log.source_ip} (belum terdaftar)`
-        )}
-      </span>
-      <span>
-        <Badge variant="outline" className={tone}>
-          {log.severity == null ? 'Tanpa tingkat' : (LEVELS[log.severity] ?? log.severity)}
-        </Badge>
-      </span>
-      <span className="min-w-0 font-mono text-xs leading-5 break-words whitespace-pre-wrap">
-        {log.app_name && <span className="text-muted-foreground">{log.app_name}: </span>}
-        {log.message}
-      </span>
-    </li>
   )
 }

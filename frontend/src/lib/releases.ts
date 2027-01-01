@@ -13,6 +13,16 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.8.2',
+    date: '1 Jan 2027',
+    title: 'Halaman Log yang lebih jelas',
+    features: [
+      'Tingkat log MikroTik (info, peringatan, error, kritis) dibaca dari pesannya, termasuk untuk log yang sudah tersimpan.',
+      'Tiap log diberi warna menurut tingkatnya, dikelompokkan per tanggal, dan port yang down atau up langsung terlihat.',
+      'Saat log membanjir, pesan error dari MikroTik tidak ikut terbuang.',
+    ],
+  },
+  {
     version: 'v1.8.1',
     date: '1 Jan 2027',
     title: 'Batas redaman otomatis',

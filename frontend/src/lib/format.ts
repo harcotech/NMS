@@ -88,6 +88,18 @@ export function dateTime(value: Moment): string {
   return `${day} ${year} ${minute}`
 }
 
+/** `25 Des 2026` */
+export function date(value: string | number): string {
+  const { day, year } = pieces(value)
+  return `${day} ${year}`
+}
+
+/** `10:15:42 WIB` */
+export function clock(value: string | number): string {
+  const { minute, second, zone } = pieces(value)
+  return `${minute}:${second} ${zone}`
+}
+
 /** `25 Des 10:15:42 WIB` */
 export function stamp(value: Moment): string {
   if (value == null) return NONE

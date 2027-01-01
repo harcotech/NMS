@@ -358,6 +358,7 @@ export interface Channel {
 }
 
 export type SirenTrigger = 'link_down' | 'device_down' | 'service_down' | 'interface_down'
+  event: 'link_down' | 'link_up' | null
 
 export interface Siren {
   /** Nomor keluaran relay, mulai dari 0. */

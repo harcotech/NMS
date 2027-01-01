@@ -40,6 +40,9 @@ pub fn parse(raw: &[u8], zone: &AppTimezone, received_at: OffsetDateTime) -> Opt
     } else {
         message.text = rfc3164(rest, &mut message, zone, received_at).to_owned();
     }
+    if message.severity.is_none() {
+        message.severity = topic_severity(&message.text);
+    }
     // Karakter pengganti UTF-8 bisa membuat teks lebih panjang dari aslinya.
     truncate(&mut message.text, MAX_MESSAGE);
     for name in [&mut message.hostname, &mut message.app_name]
@@ -66,6 +69,27 @@ fn priority(text: &str) -> (Option<i16>, &str) {
         .map_or((None, text), |(value, rest)| {
             (Some(value), rest.trim_start())
         })
+}
+
+/// Format bawaan RouterOS tidak punya prioritas, tetapi diawali topik yang memuat tingkatnya, misalnya
+/// `system,error,critical login failure`. Yang paling gawat berlaku; pesannya tidak diubah.
+fn topic_severity(text: &str) -> Option<i16> {
+    let (topics, _) = text.split_once(' ')?;
+    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b',' || b == b'-';
+    if !topics.contains(',') || !topics.bytes().all(plain) {
+        return None;
+    }
+    topics
+        .split(',')
+        .filter_map(|topic| match topic {
+            "critical" => Some(2),
+            "error" => Some(3),
+            "warning" => Some(4),
+            "info" => Some(6),
+            "debug" => Some(7),
+            _ => None,
+        })
+        .min()
 }
 
 /// `TIMESTAMP HOST APP PROCID MSGID SD [MSG]`; tanda `-` berarti kosong.
@@ -281,10 +305,25 @@ mod tests {
             "ether1 link down",
             true,
         );
-        // Bawaan RouterOS: tanpa prioritas maupun waktu.
+        // Bawaan RouterOS: tanpa prioritas maupun waktu; tingkatnya ada di topik.
+        for (text, severity) in [
+            ("interface,info ether1 link down", Some(6)),
+            ("script,warning tes", Some(4)),
+            ("system,error,critical login failure for user x", Some(2)),
+            ("e-mail,error gagal", Some(3)),
+            ("wireguard,debug x", Some(7)),
+            // Bukan topik, atau topik tanpa tingkat.
+            ("bridge,stp port berubah", None),
+            ("info tanpa koma", None),
+            ("Port1,error turun", None),
+            ("system,info", None),
+        ] {
+            check(text, (severity, None, None), text, false);
+        }
+        // Prioritas dari perangkat selalu dipakai lebih dulu.
         check(
-            "interface,info ether1 link down",
-            (None, None, None),
+            "<28>interface,info ether1 link down",
+            (Some(4), None, None),
             "interface,info ether1 link down",
             false,
         );
