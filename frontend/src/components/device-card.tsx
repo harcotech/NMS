@@ -1,88 +1,80 @@
-import { ArrowRight, MapPin, Network } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { MapPin, Network } from 'lucide-react'
 import { Link } from 'react-router'
 
-import { HealthFigures } from '@/components/health-figures'
+import { HealthMeter } from '@/components/health-figures'
 import { DeviceBadge, MaintenanceBadge } from '@/components/status'
-import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import type { Device } from '@/lib/api'
 import { address, ago, uptime } from '@/lib/format'
 import { readings } from '@/lib/health'
 
-function accent(device: Device): string {
-  if (!device.enabled) return 'border-l-muted-foreground/40'
-  if (device.maintenance_until) return 'border-l-amber-500'
-  if (device.status === 'up') return 'border-l-green-600 dark:border-l-green-500'
-  if (device.status === 'down') return 'border-l-red-600 dark:border-l-red-500'
-  return 'border-l-muted-foreground/40'
+/** Yang normal dibuat tenang, supaya perangkat yang terganggu menonjol. */
+function tone({ enabled, maintenance_until, status }: Device): { card: string; icon: string } {
+  if (enabled && maintenance_until) {
+    return { card: 'from-amber-500/10', icon: 'bg-amber-500/15 text-amber-700 dark:text-amber-300' }
+  }
+  if (enabled && status === 'down') {
+    return { card: 'from-red-500/15 ring-red-500/30', icon: 'bg-red-500/15 text-red-700 dark:text-red-300' }
+  }
+  if (enabled && status === 'up') {
+    return { card: 'from-transparent', icon: 'bg-green-500/15 text-green-700 dark:text-green-400' }
+  }
+  return { card: 'from-transparent', icon: 'bg-muted text-muted-foreground' }
+}
+
+/** Selama up yang penting lama menyalanya; selain itu, kapan terakhir terlihat. */
+function since({ enabled, status, sys_uptime_cs, last_seen_at }: Device): string {
+  // Dua satuan terbesar sudah cukup di sini, misalnya "9 hari 17 jam".
+  if (enabled && status === 'up') return `Menyala ${uptime(sys_uptime_cs).split(' ').slice(0, 4).join(' ')}`
+  return last_seen_at ? `Terlihat ${ago(last_seen_at)}` : 'Belum pernah terlihat'
 }
 
 export function DeviceCard({ device }: { device: Device }) {
-  const url = `/devices/${device.id}`
   const type = [device.vendor, device.model].filter(Boolean).join(' ')
+  const meters = readings(device.health)
+  const { card, icon } = tone(device)
   return (
-    <Card className={`h-full gap-0 border-l-3 py-0 ${accent(device)}`}>
-      <div className="flex items-start gap-3 p-4">
-        <span className="rounded-lg bg-accent p-2 text-primary dark:text-blue-300">
+    <Card
+      className={`relative h-full gap-4 bg-linear-to-br to-transparent to-60% px-4 transition-shadow hover:ring-foreground/25 ${card}`}
+    >
+      <div className="flex items-start gap-3">
+        <span className={`rounded-lg p-2 ${icon}`}>
           <Network className="size-5" aria-hidden />
         </span>
-        <div className="min-w-0 flex-1 space-y-2">
-          <div>
-            <h2 className="font-medium wrap-anywhere">
-              <Link to={url} className="hover:underline">
-                {device.name}
-              </Link>
-            </h2>
-            <p className="text-xs text-muted-foreground wrap-anywhere">{type || 'Vendor belum diisi'}</p>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            <DeviceBadge device={device} />
-            {device.pop_name && (
-              <Badge variant="outline" className="max-w-full">
-                <MapPin aria-hidden />
-                <span className="sr-only">POP</span>
-                <span className="truncate">{device.pop_name}</span>
-              </Badge>
-            )}
-          </div>
+        <div className="min-w-0 flex-1">
+          <h2 className="font-medium wrap-anywhere">
+            {/* Seluruh kartu bisa diklik lewat tautan ini. */}
+            <Link
+              to={`/devices/${device.id}`}
+              className="outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-2 focus-visible:after:ring-ring"
+            >
+              {device.name}
+            </Link>
+          </h2>
+          <p className="text-xs wrap-anywhere text-muted-foreground tabular-nums">
+            {[address(device), type].filter(Boolean).join(' · ')}
+          </p>
         </div>
+        <DeviceBadge device={device} />
       </div>
-      <dl className="grid flex-1 grid-cols-2 content-start gap-x-4 gap-y-3 px-4 pb-4">
-        <Fact label="Alamat">{address(device)}</Fact>
-        <Fact label="SNMP">{device.snmp.version}</Fact>
-        <Fact label="Uptime">{uptime(device.sys_uptime_cs)}</Fact>
-        <Fact label="Terakhir terlihat">{ago(device.last_seen_at)}</Fact>
-      </dl>
-      {readings(device.health).length > 0 && (
-        <div className="border-t px-4 py-2.5">
-          <HealthFigures health={device.health} />
+      {meters.length > 0 && (
+        <div className="grid auto-cols-fr grid-flow-col gap-3 sm:gap-4">
+          {meters.map((reading) => (
+            <HealthMeter key={reading.label} reading={reading} compact />
+          ))}
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-2 border-t bg-muted/50 px-4 py-2.5 text-xs">
-        <span className="text-muted-foreground">Polling tiap {device.poll_interval_sec} detik</span>
-        <Link
-          to={url}
-          aria-label={`Detail ${device.name}`}
-          className="ml-auto inline-flex items-center gap-1 py-1 font-medium text-primary hover:underline dark:text-blue-300"
-        >
-          Detail <ArrowRight className="size-3.5" aria-hidden />
-        </Link>
-        {device.maintenance_until && (
-          <div className="w-full">
-            <MaintenanceBadge until={device.maintenance_until} />
-          </div>
+      {device.maintenance_until && <MaintenanceBadge until={device.maintenance_until} />}
+      <div className="mt-auto flex items-center justify-between gap-3 text-xs text-muted-foreground">
+        {device.pop_name && (
+          <span className="flex min-w-0 items-center gap-1">
+            <MapPin className="size-3.5 shrink-0" aria-hidden />
+            <span className="sr-only">POP</span>
+            <span className="truncate">{device.pop_name}</span>
+          </span>
         )}
+        <span className="ml-auto shrink-0 tabular-nums">{since(device)}</span>
       </div>
     </Card>
-  )
-}
-
-function Fact({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="min-w-0">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="wrap-anywhere tabular-nums">{children}</dd>
-    </div>
   )
 }

@@ -45,14 +45,16 @@ const device: Device = {
 }
 
 let calls: { url: string | undefined; params: unknown }[]
+let shown: Device
 
 beforeEach(() => {
   localStorage.clear()
   calls = []
+  shown = device
   api.defaults.adapter = async (config) => {
     calls.push({ url: config.url, params: config.params })
     await Promise.resolve()
-    const items = config.url === '/devices' ? [device] : [{ id: 'p1', name: 'POP Pamah' }]
+    const items = config.url === '/devices' ? [shown] : [{ id: 'p1', name: 'POP Pamah' }]
     return { status: 200, statusText: '', headers: new AxiosHeaders(), config, data: { items, total: 1 } }
   }
 })
@@ -69,18 +71,28 @@ const open = () =>
 
 it('menampilkan kartu dari satu permintaan perangkat', async () => {
   open()
-  const detail = await screen.findByRole('link', { name: 'Detail SW-PAMAH' })
-  expect(detail.getAttribute('href')).toBe('/devices/d1')
-  for (const text of ['MikroTik CRS326', 'POP Pamah', '192.0.2.1:1161', 'v2c', '1 hari 0 menit', 'Polling tiap 60 detik']) {
+  const link = await screen.findByRole('link', { name: 'SW-PAMAH' })
+  expect(link.getAttribute('href')).toBe('/devices/d1')
+  for (const text of ['192.0.2.1:1161 · MikroTik CRS326', 'POP Pamah', 'Menyala 1 hari 0 menit', '12%', '40%', '78 °C']) {
     expect(screen.getByText(text)).toBeTruthy()
   }
+  // Suhu 78 dari batas 80 ditandai, CPU dan RAM tidak.
+  expect(screen.getAllByText('mendekati batas')).toHaveLength(1)
   expect(screen.getByText('Maintenance sampai 25 Des 10:00:00 WIB')).toBeTruthy()
   expect(calls.map((c) => c.url).toSorted()).toEqual(['/devices', '/pops'])
 })
 
+it('perangkat down menampilkan kapan terakhir terlihat', async () => {
+  const last_seen_at = new Date(Date.now() - 300_000).toISOString()
+  shown = { ...device, status: 'down', last_seen_at }
+  open()
+  expect(await screen.findByText('Terlihat 5 menit yang lalu')).toBeTruthy()
+  expect(screen.queryByText(/^Menyala/)).toBeNull()
+})
+
 it('mengingat pilihan tabel', async () => {
   const first = open()
-  await screen.findByRole('link', { name: 'Detail SW-PAMAH' })
+  await screen.findByRole('link', { name: 'SW-PAMAH' })
   await userEvent.click(screen.getByRole('button', { name: 'Tabel' }))
   expect(screen.getByRole('table')).toBeTruthy()
   first.unmount()

@@ -13,6 +13,15 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.10.4',
+    date: '2 Jan 2027',
+    title: 'Kartu perangkat lebih ringkas',
+    features: [
+      'CPU, RAM, dan suhu tampil sebagai meter, dan seluruh kartu bisa diklik untuk membuka detailnya.',
+      'Perangkat yang normal berwarna tenang. Yang down berwarna merah beserta kapan terakhir terlihat, dan yang sedang maintenance berwarna kuning.',
+    ],
+  },
+  {
     version: 'v1.10.3',
     date: '2 Jan 2027',
     title: 'Halaman Layanan lebih ringkas',
