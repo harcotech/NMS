@@ -96,6 +96,19 @@ service=$(call POST /services '{"name":"Ping switch","kind":"ping","target":"192
 answered() { [ "$(call GET "/services/$service" | field status)" = up ]; }
 wait_for 30 "ping ke switch di balik VPN" answered
 
+# Login SSH ke switch: dari web, lewat worker dan tunnel. Password hanya uji, dan tidak boleh muncul di log.
+ssh_login() { call PUT "/devices/$device/port-control/login" "{\"username\":\"nms\",\"password\":\"$1\"}"; }
+result=$(ssh_login salah-sekali)
+[[ $(echo "$result" | field login.test_error) == *ditolak* ]] || fail "password SSH salah: $result"
+result=$(ssh_login uji-smoke-ssh)
+[ "$(echo "$result" | field login.verified) $(echo "$result" | field login.test_error)" = "true null" ] || fail "login SSH: $result"
+"${compose[@]}" exec -T site-switch grep -q 'scheduler add name="nms-uji"' /tmp/ssh.log || fail "perintah SSH tidak sampai"
+"${compose[@]}" exec -T site-switch sh -c 'rm /etc/ssh/ssh_host_*; ssh-keygen -A >/dev/null; kill $(cat /run/sshd.pid); sleep 1; /usr/sbin/sshd'
+result=$(call POST "/devices/$device/port-control/login/test")
+[[ $(echo "$result" | field login.test_error) == *berubah* ]] || fail "kunci SSH yang berubah diterima: $result"
+[ -z "$("${compose[@]}" exec -T worker sh -c 'ls /tmp | grep ssh' || true)" ] || fail "berkas SSH tertinggal di worker"
+echo "LOLOS login SSH ke switch di balik VPN, dan kunci yang berubah ditolak"
+
 send() {
   "${compose[@]}" exec -T site-switch snmptrap -v2c -c public 10.99.10.1:162 '' \
     1.3.6.1.6.3.1.1.5.3 1.3.6.1.2.1.2.2.1.1.1 i 1
@@ -136,5 +149,6 @@ wait_for 10 "site yang dinonaktifkan langsung dilepas" removed
 "${compose[@]}" logs >"$work/logs" 2>&1
 grep -q 'config VPN berisi kunci diambil' "$work/logs" || fail "export config tidak tercatat"
 if grep -qF -f "$work/keys" "$work/logs"; then fail "kunci VPN muncul di log"; fi
+if grep -qE 'uji-smoke-ssh|salah-sekali' "$work/logs"; then fail "password SSH muncul di log"; fi
 echo "LOLOS export tercatat, dan tidak ada kunci di log"
 echo "SEMUA LOLOS"

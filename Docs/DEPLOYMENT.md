@@ -226,6 +226,28 @@ diperiksa oleh router: MikroTik mengeceknya dengan Netwatch, lalu NMS membaca ha
   mengisinya dari RX normal tiap port; pastikan jalurnya sedang normal. Untuk satu port: tombol **Atur batas**.
   Pakai angka sensitivitas dari datasheet SFP.
 
+### Disable dan Enable port dari NMS
+
+Baru untuk MikroTik di balik VPN. Tombolnya untuk admin dan operator; teknisi hanya melihat statusnya. NMS masuk ke perangkat
+lewat SSH, dan router site hanya meneruskannya.
+
+Halaman perangkat, **Kontrol port**:
+
+1. Tempel perintah pertama di MikroTik site. Cukup sekali per site: hanya NMS yang boleh SSH (TCP 22) ke jaringan site itu.
+2. Tempel perintah kedua di perangkat yang portnya akan dikendalikan. MikroTik lalu meminta password; ketik password baru.
+   User-nya hanya bisa dipakai dari alamat NMS, dan tidak bisa reboot atau mengubah user.
+3. Isi username dan password yang sama di NMS, lalu **Simpan dan uji**.
+4. Centang port yang boleh dimatikan, lalu simpan. Coba dulu dengan port yang tidak dipakai.
+
+- **Jangan centang port yang menjadi jalan NMS ke perangkat itu.** Bila dimatikan, Enable dari NMS tidak sampai.
+- Port menyala lagi sendiri setelah 60 menit. Jadwalnya dipasang di MikroTik sebelum portnya dimatikan, jadi tetap jalan walau
+  NMS mati atau MikroTik-nya dinyalakan ulang.
+- Notifikasi jalur ditahan selama port mati, dan grup dikabari [PORT DIMATIKAN] lalu [PORT DINYALAKAN].
+- **Mematikan port belum tentu memadamkan laser SFP.** Sebelum menyambung alat ukur, pastikan dengan power meter.
+- NMS mengingat kunci SSH perangkat sejak login pertama. Bila perangkatnya diganti atau di-reset, NMS menolak masuk sampai
+  login-nya disimpan ulang.
+- Diuji di RouterOS 7.25.3. RouterOS menolak login sementara bila ada sekitar sepuluh login beruntun; tunggu 10 detik.
+
 ### CPU, RAM, dan suhu perangkat
 
 - Dibaca di setiap polling lewat SNMP yang sama, tanpa pengaturan tambahan di perangkat. MikroTik dan Cisco memakai tabelnya
@@ -425,6 +447,7 @@ sudo docker compose up -d --wait
 - [ ] Uji ke switch asli: polling, port putus dan tersambung, redaman, trap, dan syslog.
 - [ ] Pesan uji masuk ke grup WhatsApp yang benar.
 - [ ] Bila memakai sirine: tombol **Uji** membunyikannya, lalu sirine berhenti sendiri.
+- [ ] Bila memakai Kontrol port: satu port percobaan mati dan menyala lagi dari NMS, dan power meter membuktikan lasernya padam.
 - [ ] `timedatectl` menunjukkan jam tersinkron, dan NTP aktif di switch.
 - [ ] `source_ip` di log adalah alamat switch, bukan alamat Docker atau router.
 - [ ] Dari internet hanya port 80, 443, SSH, dan UDP VPN yang terbuka; 162 dan 514 hanya di alamat VPN.

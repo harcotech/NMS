@@ -30,6 +30,10 @@ HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 \
 CMD ["nms-api"]
 
 FROM runtime AS worker
+# Klien SSH untuk mematikan dan menyalakan port switch.
+USER 0
+RUN apk add --no-cache openssh-client-default
+USER 10001
 COPY --from=build /out/nms-worker /usr/local/bin/
 ENV WORKER_HEARTBEAT_FILE=/tmp/worker.alive
 # Penjadwal menyentuh berkas ini tiap 5 detik selama database bisa dibaca.

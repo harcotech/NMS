@@ -8,6 +8,7 @@ pub mod events;
 pub mod services;
 pub mod shutdown;
 pub mod snmp;
+pub mod switching;
 pub mod telemetry;
 pub mod timezone;
 pub mod traffic;

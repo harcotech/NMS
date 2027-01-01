@@ -31,6 +31,10 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `PATCH /devices/{id}/health` | operator | batas alert: `{cpu_limit?, memory_limit?, temperature_limit?}`, `null` mematikan |
 | `POST /devices/{id}/maintenance` | operator | `{duration_minutes}`, 1 sampai 10080 |
 | `DELETE /devices/{id}/maintenance` | operator | mengakhiri maintenance |
+| `GET, DELETE /devices/{id}/port-control` | admin | login SSH (tanpa password), perintah persiapan, dan port yang boleh dimatikan; `DELETE` ditolak 409 selama ada port yang masih mati. Lihat Kontrol port |
+| `PUT /devices/{id}/port-control/login` | admin | `{username, password}`; disimpan, lalu langsung dicoba lewat worker |
+| `POST /devices/{id}/port-control/login/test` | admin | uji login yang tersimpan |
+| `PUT /devices/{id}/port-control/ports` | admin | `{interface_ids}`, maksimal 64; 409 bila login belum pernah berhasil |
 | `GET /pops` | semua | `search`, `limit`, `offset` |
 | `POST /pops` | admin | `{name, code?, location?, notes?}` |
 | `GET /pops/{id}` | semua | |
@@ -47,6 +51,7 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `GET /interfaces/{id}/metrics` | semua | trafik, error, discard |
 | `GET /interfaces/{id}/optics` | semua | keadaan SFP terakhir di `snapshot`, dan tren redaman |
 | `PATCH /interfaces/{id}/optics` | operator | `{rx_warn_low_dbm?, rx_crit_low_dbm?}` dalam dBm, `null` mematikan; 409 bila port belum pernah melaporkan SFP |
+| `POST /interfaces/{id}/disable`, `.../enable` | operator | matikan port, atau nyalakan lagi; 200 dengan hasilnya di `success` dan `message` |
 | `GET /pons` | semua | ONU per port PON di OLT aktif, yang paling banyak offline lebih dulu: `online`, `total`, dan daftar `offline` (`number`, `since`; `null` bila sudah offline sejak pertama dipantau); `device_id`. Saat `device_status` bukan `up`, isinya keadaan terakhir yang terbaca. ONU tidak muncul di `/devices/{id}/interfaces` |
 | `GET /optics/normals` | operator | RX normal tiap port dan batas yang diusulkan darinya; `interface_id` untuk satu port |
 | `GET /optics` | semua | semua port ber-SFP yang dipantau di perangkat aktif, yang bermasalah lebih dulu; `status`, `pop_id`, `search`, `limit`, `offset` |
@@ -156,6 +161,20 @@ pemeriksaan tidak dikirim.
   pesan WhatsApp ditahan. Maintenance jalur menahan alert kedua portnya. Alert yang masih terbuka dikirim setelah
   maintenance berakhir.
 
+## Kontrol port
+
+Satu-satunya hal yang diubah NMS di perangkat: `disable` dan `enable` port yang dipilih admin. Baru untuk MikroTik di balik VPN
+(`blocked`: `unsupported` atau `not_vpn`).
+
+- Worker yang masuk lewat SSH port 22, memakai perintah tetap. Kunci host dari login pertama diingat; bila berubah, NMS menolak
+  masuk sampai login-nya disimpan ulang.
+- Password tidak pernah dikembalikan. `login` berisi `username`, `verified`, `tested_at`, dan `test_error`.
+- Port menyala lagi sendiri setelah `minutes` lewat jadwal di perangkatnya. Mematikan port yang masih mati ditolak 409.
+- `controllable` dan `off_until` ada di `/devices/{id}/interfaces` dan di kedua sisi `/links`. `off_until` `null` bila tidak
+  sedang dimatikan dari NMS.
+- `success: true` dengan `message` berarti perintahnya terkirim, tetapi hasilnya belum bisa dipastikan.
+- Selama port mati, jalurnya masuk maintenance dan grup dikabari.
+
 ## Layanan
 
 Diperiksa worker dari server NMS, bukan dari browser. `netwatch` diperiksa MikroTik, dan worker hanya membaca hasilnya.
@@ -256,6 +275,7 @@ Pesan hanya penunjuk apa yang berubah. Klien mengambil datanya lewat REST, jadi 
 | `{"type":"system"}` | alerts | alert server NMS sendiri (disk atau backup) berubah |
 | `{"type":"link_event","device_id","interface_id","state","source","at"}` | links | perangkat melaporkan port `up` atau `down` lewat `trap` atau `syslog`; belum diverifikasi. `interface_id` `null` bila portnya belum dikenal |
 | `{"type":"link_status","link_id","status"}` | links | status jalur berubah, sudah diverifikasi ke kedua sisinya |
+| `{"type":"ports","device_id"}` | links | port perangkat ini dimatikan atau dinyalakan dari NMS, atau izinnya berubah |
 | `{"type":"notifications"}` | dashboard | antrean notifikasi atau keadaan gateway berubah |
 | `{"type":"logs"}` | logs | ada log perangkat baru; paling sering sekali per detik |
 | `{"type":"resync"}` | selalu | ada event yang mungkin terlewat; muat ulang semuanya |

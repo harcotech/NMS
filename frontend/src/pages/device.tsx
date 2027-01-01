@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, CircleCheck, Pencil, PlugZap, Trash2 } from 'lucide-react'
+import { ArrowLeft, CircleCheck, Pencil, PlugZap, PowerOff, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 
@@ -12,6 +12,7 @@ import { HealthCards } from '@/components/health-card'
 import { MaintenanceButton } from '@/components/maintenance'
 import { OpticsCard } from '@/components/optics-card'
 import { PonPanel } from '@/components/pon-panel'
+import { PortControlDialog, PortSwitch } from '@/components/port-control'
 import { TimeBar } from '@/components/time-bar'
 import { TrafficChart } from '@/components/traffic-chart'
 import { Button } from '@/components/ui/button'
@@ -64,7 +65,7 @@ function Header({ device }: { device: Device }) {
   const { admin, operate } = usePermissions()
   const navigate = useNavigate()
   const client = useQueryClient()
-  const [dialog, setDialog] = useState<'edit' | 'delete'>()
+  const [dialog, setDialog] = useState<'edit' | 'delete' | 'ports'>()
   const test = useMutation({
     mutationFn: async () =>
       (await api.post<SnmpTestResult>(`/devices/${device.id}/test-snmp`)).data,
@@ -96,6 +97,11 @@ function Header({ device }: { device: Device }) {
             </>
           )}
           {admin && (
+            <Button variant="outline" onClick={() => setDialog('ports')}>
+              <PowerOff aria-hidden /> Kontrol port
+            </Button>
+          )}
+          {admin && (
             <Button variant="destructive" onClick={() => setDialog('delete')}>
               <Trash2 aria-hidden /> Hapus
             </Button>
@@ -105,6 +111,7 @@ function Header({ device }: { device: Device }) {
       <InlineError error={test.error} />
       {test.data && !test.isPending && <TestResult result={test.data} />}
       {dialog === 'edit' && <DeviceDialog device={device} onClose={() => setDialog(undefined)} />}
+      {dialog === 'ports' && <PortControlDialog device={device} onClose={() => setDialog(undefined)} />}
       {dialog === 'delete' && (
         <Confirm
           title={`Hapus ${device.name}?`}
@@ -294,11 +301,19 @@ function Interfaces({ device, time }: { device: Device; time: TimeControl }) {
                               </span>
                             </TableCell>
                             <TableCell>
-                              <LinkBadge admin={iface.admin_status} oper={iface.oper_status} />
+                              <LinkBadge admin={iface.admin_status} oper={iface.oper_status} offUntil={iface.off_until} />
                               {iface.last_state_change_at && (
                                 <span className="block text-xs text-muted-foreground">
                                   sejak {stamp(iface.last_state_change_at)}
                                 </span>
+                              )}
+                              {operate && (iface.controllable || iface.off_until) && (
+                                <div className="mt-2">
+                                  <PortSwitch
+                                    port={{ interface_id: iface.id, name, device: device.name }}
+                                    offUntil={iface.off_until}
+                                  />
+                                </div>
                               )}
                             </TableCell>
                             <TableCell className="text-right">{bps(iface.speed_bps)}</TableCell>

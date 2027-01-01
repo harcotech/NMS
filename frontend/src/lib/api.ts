@@ -138,7 +138,36 @@ export interface Pop {
   updated_at: string
 }
 
-export interface LinkSide {
+/** Port yang boleh dimatikan dari NMS, dan kapan menyala lagi sendiri bila sedang dimatikan. */
+export interface PortControl {
+  controllable: boolean
+  off_until: string | null
+}
+
+export interface PortControlSettings {
+  blocked: 'unsupported' | 'not_vpn' | null
+  site_commands: string | null
+  user_commands: string | null
+  login: { username: string; verified: boolean; tested_at: string | null; test_error: string | null } | null
+  minutes: number
+  ports: {
+    interface_id: string
+    name: string
+    alias: string | null
+    is_sfp: boolean
+    link_name: string | null
+    oper_status: number | null
+    controllable: boolean
+  }[]
+}
+
+export interface PortAnswer {
+  success: boolean
+  message: string | null
+  off_until: string | null
+}
+
+export interface LinkSide extends PortControl {
   pop_id: string | null
   pop_name: string | null
   device_id: string
@@ -173,7 +202,7 @@ export interface SnmpTestResult {
   error?: { code: string; message: string }
 }
 
-export interface Interface {
+export interface Interface extends PortControl {
   id: string
   device_id: string
   if_index: number

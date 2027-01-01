@@ -202,7 +202,7 @@ function Side({ side, optics }: { side: LinkSide; optics: OpticsPort[] | undefin
       <p className="text-xs break-words text-muted-foreground">
         {side.device_name} {side.if_name ?? `#${side.if_index}`}
       </p>
-      <LinkBadge admin={null} oper={side.oper_status} />
+      <LinkBadge admin={null} oper={side.oper_status} offUntil={side.off_until} />
       {sfp && (
         <p className="flex flex-wrap items-center gap-1 text-xs tabular-nums">
           RX {dbm(sfp.rx_power_dbm)} <OpticalBadge status={sfp.status} rx={sfp.rx_power_dbm} />

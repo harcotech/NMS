@@ -14,7 +14,19 @@ services:
       snmp:
       site: { ipv4_address: 192.168.77.2 }
   site-switch:
-    build: deploy/docker/snmpd
+    # Dikenali NMS sebagai MikroTik, dan SSH-nya mencatat perintah yang diterima.
+    build:
+      context: deploy/docker/snmpd
+      dockerfile_inline: |
+        FROM alpine:3.25
+        RUN apk add --no-cache net-snmp net-snmp-tools openssh-server && ssh-keygen -A \
+          && adduser -D nms && echo 'nms:uji-smoke-ssh' | chpasswd \
+          && printf '#!/bin/sh\necho "$$SSH_ORIGINAL_COMMAND" >>/tmp/ssh.log\necho nms-ok\n' >/usr/local/bin/routeros \
+          && chmod +x /usr/local/bin/routeros \
+          && printf 'ForceCommand /usr/local/bin/routeros\nPasswordAuthentication yes\n' >/etc/ssh/sshd_config
+        COPY snmpd.conf /etc/snmp/snmpd.conf
+        RUN echo 'sysobjectid .1.3.6.1.4.1.14988.1' >>/etc/snmp/snmpd.conf
+    command: ["sh", "-c", "/usr/sbin/sshd && exec snmpd -f -Lo -C -c /etc/snmp/snmpd.conf udp:161"]
     cap_add: [NET_ADMIN]
     networks:
       site: { ipv4_address: 192.168.77.10 }

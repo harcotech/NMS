@@ -13,6 +13,17 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.10.0',
+    date: '2 Jan 2027',
+    title: 'Disable dan Enable port MikroTik lewat SSH',
+    features: [
+      'Port MikroTik bisa dimatikan dan dinyalakan dari halaman perangkat dan halaman jalur, hanya oleh admin dan operator.',
+      'NMS masuk ke perangkatnya lewat SSH melalui VPN site. Login-nya cukup disimpan sekali, terenkripsi.',
+      'Hanya port yang dicentang admin yang punya tombolnya. Tidak ada lagi perintah yang ditempel per port.',
+      'Bila lupa di-Enable, perangkatnya menyalakan port sendiri setelah 60 menit. Grup WhatsApp dikabari saat mati dan menyala.',
+    ],
+  },
+  {
     version: 'v1.9.1',
     date: '2 Jan 2027',
     title: 'Fitur Atur OTDR dihapus',

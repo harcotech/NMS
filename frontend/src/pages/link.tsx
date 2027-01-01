@@ -7,6 +7,7 @@ import { Confirm } from '@/components/confirm'
 import { LinkDialog } from '@/components/link-dialog'
 import { LinkSideView } from '@/components/link-side'
 import { MaintenanceButton } from '@/components/maintenance'
+import { LinkPorts } from '@/components/port-control'
 import { EmptyState, InlineError, QueryView } from '@/components/states'
 import { MaintenanceBadge, PathBadge } from '@/components/status'
 import { Button } from '@/components/ui/button'
@@ -31,6 +32,7 @@ const SOURCE: Record<string, string> = { trap: 'Trap', syslog: 'Syslog', polling
 
 export function LinkPage() {
   const { id = '' } = useParams()
+  const { operate } = usePermissions()
   const query = useQuery({
     queryKey: ['links', id],
     queryFn: async () => (await api.get<NetworkLink>(`/links/${id}`)).data,
@@ -54,6 +56,7 @@ export function LinkPage() {
                 <LinkSideView side={link.b} />
               </CardContent>
             </Card>
+            {operate && <LinkPorts link={link} />}
             <History id={link.id} />
           </>
         )}

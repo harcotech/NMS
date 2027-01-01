@@ -6,6 +6,7 @@ import {
   CircleX,
   Info,
   type LucideIcon,
+  PowerOff,
   ShieldAlert,
   TriangleAlert,
   Wrench,
@@ -146,7 +147,9 @@ const LINK: Record<number, string> = {
   7: 'Lapisan bawah down',
 }
 
-export function LinkBadge({ admin, oper }: { admin: number | null; oper: number | null }) {
+export function LinkBadge({ admin, oper, offUntil }: { admin: number | null; oper: number | null; offUntil?: string | null }) {
+  // Dimatikan dari NMS. Status port baru terbaca pada polling berikutnya.
+  if (offUntil) return <StatusBadge icon={PowerOff} label={`Dimatikan sampai ${stamp(offUntil)}`} className={WARN} />
   if (admin === 2) return <StatusBadge icon={CircleMinus} label="Dimatikan" className={PLAIN} />
   if (oper === 1) return <StatusBadge {...DEVICE.up} />
   const label = oper == null ? 'Tidak ada data' : (LINK[oper] ?? `Status ${oper}`)

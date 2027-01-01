@@ -328,6 +328,17 @@ impl Session {
         Ok(found)
     }
 
+    /// `ifName` satu port.
+    pub async fn port_name(&self, if_index: i32) -> Result<Option<String>, SnmpError> {
+        let name = oid!(1, 3, 6, 1, 2, 1, 31, 1, 1, 1, 1).child(if_index.unsigned_abs());
+        let response = self.client.get_many(&[name]).await?;
+        Ok(response
+            .varbinds
+            .first()
+            .and_then(|vb| vb.value.as_bytes())
+            .map(clean_text))
+    }
+
     /// Status port tertentu saja, sebagai (ifIndex, admin, oper). Jauh lebih cepat daripada membaca seluruh tabel.
     /// Port yang sudah tidak ada di perangkat dilaporkan `NOT_PRESENT`.
     pub async fn port_status(

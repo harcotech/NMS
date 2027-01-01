@@ -9,11 +9,17 @@ use nms_shared::{channels, db, shutdown, telemetry};
 use nms_worker::checks::Checker;
 use nms_worker::notify::{self, Dispatcher};
 use nms_worker::poll::Poller;
+use nms_worker::ports::{self, OpenSsh};
 use nms_worker::siren::Relay;
-use nms_worker::{gateway, host, netwatch, probes, retention, scheduler, services, totals, verify};
+use nms_worker::{
+    gateway, host, netwatch, probes, retention, scheduler, services, ssh, totals, verify,
+};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if ssh::askpass() {
+        return Ok(());
+    }
     load_dotenv()?;
     telemetry::init()?;
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,6 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sender = tokio::spawn(notify::run(dispatcher.clone()));
     let watcher = tokio::spawn(notify::watch_health(dispatcher));
     let verifier = tokio::spawn(verify::run(poller.clone()));
+    let switcher = tokio::spawn(ports::run(poller.clone(), OpenSsh));
     let prober = tokio::spawn(probes::run(poller.db.clone(), poller.cipher.clone()));
     let checker = Checker::new(is_allowed_address)?;
     let watchman = tokio::spawn(services::run(
@@ -73,6 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     scout.abort();
     watchman.abort();
     prober.abort();
+    switcher.abort();
     verifier.abort();
     watcher.abort();
     sender.abort();

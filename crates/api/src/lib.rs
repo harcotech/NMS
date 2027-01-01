@@ -19,6 +19,7 @@ mod onus;
 mod optics;
 pub mod password;
 mod pops;
+mod port_control;
 mod reports;
 mod services;
 mod system_update;
@@ -33,7 +34,7 @@ use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderValue, Method, header};
 use axum::middleware::from_fn_with_state;
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use nms_shared::AppError;
 use nms_shared::crypto::SecretCipher;
 use nms_shared::timezone::AppTimezone;
@@ -80,6 +81,24 @@ pub fn router(state: AppState, cors: CorsLayer) -> Router {
             "/devices/{id}/maintenance",
             post(maintenance::start_device).delete(maintenance::stop_device),
         )
+        .route(
+            "/devices/{id}/port-control",
+            get(port_control::get).delete(port_control::remove),
+        )
+        .route(
+            "/devices/{id}/port-control/login",
+            put(port_control::save_login),
+        )
+        .route(
+            "/devices/{id}/port-control/login/test",
+            post(port_control::test_login),
+        )
+        .route(
+            "/devices/{id}/port-control/ports",
+            put(port_control::set_ports),
+        )
+        .route("/interfaces/{id}/disable", post(port_control::disable))
+        .route("/interfaces/{id}/enable", post(port_control::enable))
         .route("/pops", get(pops::list).post(pops::create))
         .route(
             "/pops/{id}",

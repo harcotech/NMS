@@ -13,7 +13,7 @@ export function LinkSideView({ side }: { side: LinkSide }) {
         </Link>{' '}
         {side.if_name ?? `#${side.if_index}`}
       </p>
-      <LinkBadge admin={null} oper={side.oper_status} />
+      <LinkBadge admin={null} oper={side.oper_status} offUntil={side.off_until} />
     </div>
   )
 }
