@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { mostTroubled, spanAt, spans, trouble } from '@/lib/timeline'
+import { cells, mostTroubled, spans, trouble } from '@/lib/timeline'
 
 const HOUR = 3_600_000
 const at = (hour: number) => new Date(hour * HOUR).toISOString()
@@ -51,7 +51,7 @@ describe('spans', () => {
   })
 })
 
-it('gangguan beberapa detik tetap bisa ditunjuk', () => {
+it('gangguan beberapa detik tetap mewarnai satu balok penuh', () => {
   const list = spans(
     [
       { at: at(90), status: 'up' },
@@ -61,8 +61,28 @@ it('gangguan beberapa detik tetap bisa ditunjuk', () => {
     FROM,
     TO,
   )
-  expect(spanAt(list, 110.05 * HOUR, 0.1 * HOUR)?.status).toBe('down')
-  expect(spanAt(list, 111 * HOUR, 0.1 * HOUR)?.status).toBe('up')
+  const row = cells(list, FROM, TO, 24)
+  expect(row.map(({ status }) => status)).toEqual([...Array(10).fill('up'), 'down', ...Array(13).fill('up')])
+  // Keterangannya tetap waktu gangguan yang sebenarnya, bukan lebar baloknya.
+  expect(row[10]).toMatchObject({ since: 110 * HOUR, to: 110.001 * HOUR })
+})
+
+it('balok memilih yang terparah, lalu yang paling lama', () => {
+  const list = spans(
+    [
+      { at: at(105), status: 'up' },
+      { at: at(113), status: 'degraded' },
+      { at: at(115), status: 'down' },
+      { at: at(116), status: 'up' },
+    ],
+    FROM,
+    TO,
+  )
+  const status = (count: number) => cells(list, FROM, TO, count).map((cell) => cell.status)
+  expect(status(3)).toEqual(['unknown', 'down', 'up'])
+  expect(status(6)).toEqual(['unknown', 'up', 'up', 'down', 'up', 'up'])
+  expect(status(1)).toEqual(['down'])
+  expect(cells([], FROM, TO, 2).map((cell) => cell.status)).toEqual(['unknown', 'unknown'])
 })
 
 it('jalur yang paling lama down tampil lebih dulu', () => {

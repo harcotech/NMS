@@ -27,6 +27,9 @@ const SHOWN = 10
 /** Sebanyak warna di `Palette.lines`. Lebih dari ini garisnya sulit dibedakan. */
 const MAX_LINES = 6
 
+/** Ikut meninggi bila panel di sebelahnya lebih tinggi. */
+const CHART = 'w-full shrink-0 grow basis-64'
+
 const LABELS: StateLabels = {
   up: 'Semua berhasil',
   degraded: 'Sebagian gagal',
@@ -78,7 +81,7 @@ function Panel(props: { title: string; action?: ReactNode } & (
         </CardTitle>
         {props.action && <CardAction>{props.action}</CardAction>}
       </CardHeader>
-      <CardContent className={props.query?.isPlaceholderData ? 'opacity-50' : undefined}>
+      <CardContent className={`flex flex-1 flex-col ${props.query?.isPlaceholderData ? 'opacity-50' : ''}`}>
         {props.query ? <QueryView query={props.query}>{props.children}</QueryView> : props.children}
       </CardContent>
     </Card>
@@ -97,7 +100,12 @@ function Status({ board }: { board: ServiceBoard }) {
       list: checkSpans(service, BUCKET_MS[board.bucket], from, to),
       label: checks === 0 ? 'belum ada pemeriksaan' : `${number(failures)} dari ${number(checks)} pemeriksaan gagal`,
       aside: (
-        <span className="flex items-center justify-end gap-2">
+        <span className="flex items-center justify-end gap-3">
+          {service.timed && service.status === 'up' && (
+            <span className="text-sm font-semibold text-foreground" title="Waktu respons terakhir">
+              {latency(service.last_latency_ms)}
+            </span>
+          )}
           <span title="Pemeriksaan yang berhasil di rentang ini">{percent(uptime)}</span>
           <ServiceBadge service={{ ...service, enabled: true }} />
         </span>
@@ -192,13 +200,13 @@ function Lines({
   }
   return (
     <>
-      <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+      <Suspense fallback={<Skeleton className={CHART} />}>
         <EChart
           key={time.range.hours}
           build={build}
           resets={time.resets}
           label="Grafik waktu respons layanan. Ringkasannya ada di tabel di bawahnya."
-          className="h-64 w-full"
+          className={CHART}
         />
       </Suspense>
       <div className="@container mt-2 max-h-80 overflow-y-auto">

@@ -52,11 +52,22 @@ export function mostTroubled<T extends { list: Span[] }>(rows: T[]): T[] {
   )
 }
 
-/** Rentang di titik `at`. Gangguan singkat hampir tidak punya lebar, jadi yang berjarak `slack` pun kena. */
-export function spanAt(list: Span[], at: number, slack: number): Span | undefined {
-  const inside = list.find((span) => at >= span.from && at <= span.to)
-  if (inside && inside.status !== 'up') return inside
-  return (
-    list.find((span) => span.status !== 'up' && at >= span.from - slack && at <= span.to + slack) ?? inside
-  )
+const RANK: Record<Status, number> = { down: 2, degraded: 1, up: 0, unknown: 0 }
+
+/**
+ * Bagi `from` sampai `to` menjadi `count` balok sama lebar. Tiap balok mengikuti gangguan terparah di dalamnya,
+ * sesingkat apa pun; tanpa gangguan, mengikuti keadaan yang paling lama.
+ */
+export function cells(list: Span[], from: number, to: number, count: number): Span[] {
+  const width = (to - from) / count
+  return Array.from({ length: count }, (_, index) => {
+    const start = from + index * width
+    const covered = (span: Span) => Math.min(span.to, start + width) - Math.max(span.from, start)
+    return list
+      .filter((span) => covered(span) > 0)
+      .reduce<Span>(
+        (worst, span) => ((RANK[span.status] - RANK[worst.status] || covered(span) - covered(worst)) > 0 ? span : worst),
+        { status: 'unknown', since: start, from: start, to: start },
+      )
+  })
 }

@@ -213,13 +213,36 @@ function FirstDevice() {
 }
 
 /** Warna status tetap sama di kedua tema; angka dan label selalu tampil di sampingnya. */
+const COLOR = {
+  up: 'bg-[#0ca30c]',
+  degraded: 'bg-[#d99a00]',
+  down: 'bg-[#d03b3b]',
+  info: 'bg-chart-1',
+  unknown: 'bg-slate-500',
+  disabled: 'bg-slate-300 dark:bg-slate-700',
+}
+
+type Shares = Partial<Record<keyof typeof COLOR, number>>
+
+/** Perbandingan jumlah dalam satu garis. Tanpa isi, yang tampil hanya dasarnya. */
+function ShareBar({ shares, className }: { shares: Shares; className: string }) {
+  return (
+    <div className={`flex gap-0.5 overflow-hidden bg-muted ${className}`} aria-hidden>
+      {(Object.keys(COLOR) as (keyof typeof COLOR)[]).map((look) => {
+        const count = shares[look] ?? 0
+        return count > 0 && <div key={look} className={COLOR[look]} style={{ flexGrow: count }} />
+      })}
+    </div>
+  )
+}
+
 function DeviceStatus({ counts }: { counts: StatusCounts }) {
   const parts = [
-    { label: 'Up', count: counts.up, color: 'bg-[#0ca30c]' },
-    { label: 'Down', count: counts.down, color: 'bg-[#d03b3b]' },
-    { label: 'Belum diketahui', count: counts.unknown, color: 'bg-slate-500' },
-    { label: 'Nonaktif', count: counts.disabled, color: 'bg-slate-300 dark:bg-slate-700' },
-  ]
+    { label: 'Up', look: 'up' },
+    { label: 'Down', look: 'down' },
+    { label: 'Belum diketahui', look: 'unknown' },
+    { label: 'Nonaktif', look: 'disabled' },
+  ] as const
   return (
     <Card>
       <CardHeader>
@@ -228,19 +251,13 @@ function DeviceStatus({ counts }: { counts: StatusCounts }) {
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="flex h-3 gap-0.5 overflow-hidden rounded" aria-hidden>
-          {parts
-            .filter((part) => part.count > 0)
-            .map((part) => (
-              <div key={part.label} className={part.color} style={{ flexGrow: part.count }} />
-            ))}
-        </div>
+        <ShareBar shares={counts} className="h-3 rounded" />
         <dl className="space-y-2 text-sm">
-          {parts.map((part) => (
-            <div key={part.label} className="flex items-center gap-2">
-              <span className={`size-2.5 rounded-full ${part.color}`} aria-hidden />
-              <dt className="text-muted-foreground">{part.label}</dt>
-              <dd className="ml-auto font-medium tabular-nums">{number(part.count)}</dd>
+          {parts.map(({ label, look }) => (
+            <div key={look} className="flex items-center gap-2">
+              <span className={`size-2.5 rounded-full ${COLOR[look]}`} aria-hidden />
+              <dt className="text-muted-foreground">{label}</dt>
+              <dd className="ml-auto font-medium tabular-nums">{number(counts[look])}</dd>
             </div>
           ))}
         </dl>
@@ -249,11 +266,27 @@ function DeviceStatus({ counts }: { counts: StatusCounts }) {
   )
 }
 
+/** `value` mewarnai angkanya, `icon` ikonnya, dan `card` memberi rona tipis di kartunya. */
 const TONE = {
-  neutral: '',
-  good: 'text-green-700 dark:text-green-400',
-  bad: 'text-red-700 dark:text-red-400',
+  neutral: { value: '', icon: 'bg-accent text-primary dark:text-blue-300', card: '' },
+  good: {
+    value: 'text-green-700 dark:text-green-400',
+    icon: 'bg-green-600/10 text-green-700 dark:bg-green-400/10 dark:text-green-400',
+    card: 'bg-linear-to-br from-green-500/10 to-transparent to-60%',
+  },
+  warn: {
+    value: 'text-amber-700 dark:text-amber-400',
+    icon: 'bg-amber-600/10 text-amber-700 dark:bg-amber-400/10 dark:text-amber-400',
+    card: 'bg-linear-to-br from-amber-500/15 to-transparent to-60%',
+  },
+  bad: {
+    value: 'text-red-700 dark:text-red-400',
+    icon: 'bg-red-600/10 text-red-700 dark:bg-red-400/10 dark:text-red-400',
+    card: 'bg-linear-to-br from-red-500/20 to-transparent to-60%',
+  },
 }
+
+type Tone = keyof typeof TONE
 
 function listed(...parts: (string | false)[]): string {
   return parts.filter(Boolean).join(', ')
@@ -262,51 +295,79 @@ function listed(...parts: (string | false)[]): string {
 /** `spark`: grafik kecil di bawah angka trafik. */
 export function Kpis({ data, spark }: { data: Summary; spark?: ReactNode }) {
   const { devices, services, links, optical_warnings: optics, active_alerts: alerts, traffic } = data
-  const tone = ({ up, down }: { up: number; down: number }) => (down > 0 ? 'bad' : up > 0 ? 'good' : 'neutral')
+  const tone = ({ up, down }: { up: number; down: number }): Tone => (down > 0 ? 'bad' : up > 0 ? 'good' : 'neutral')
+  const worst = ({ critical, warning }: { critical: number; warning: number }, calm: Tone): Tone =>
+    critical > 0 ? 'bad' : warning > 0 ? 'warn' : calm
   return (
     <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
       <Kpi
         icon={Cable}
-        tone={links.down + links.degraded > 0 ? 'bad' : links.up > 0 ? 'good' : 'neutral'}
+        tone={links.down === 0 && links.degraded > 0 ? 'warn' : tone(links)}
         label="Jalur up"
-        value={`${links.up} / ${links.total}`}
-        note={`${links.down} down, ${links.degraded} satu sisi down`}
+        value={links.up}
+        total={links.total}
+        note={
+          links.total === 0
+            ? 'Belum ada jalur'
+            : listed(
+                `${links.down} down`,
+                links.degraded > 0 && `${links.degraded} satu sisi down`,
+                links.unknown > 0 && `${links.unknown} belum diketahui`,
+                links.disabled > 0 && `${links.disabled} nonaktif`,
+              )
+        }
+        shares={links}
       />
       <Kpi
         icon={Globe}
         tone={tone(services)}
         label="Layanan up"
-        value={`${services.up} / ${services.total}`}
-        note={listed(
-          `${services.down} down`,
-          services.unknown > 0 && `${services.unknown} belum diketahui`,
-          services.disabled > 0 && `${services.disabled} dijeda`,
-        )}
+        value={services.up}
+        total={services.total}
+        note={
+          services.total === 0
+            ? 'Belum ada layanan'
+            : listed(
+                `${services.down} down`,
+                services.unknown > 0 && `${services.unknown} belum diketahui`,
+                services.disabled > 0 && `${services.disabled} dijeda`,
+              )
+        }
+        shares={services}
       />
       <Kpi
         icon={Server}
         tone={tone(devices)}
         label="Perangkat up"
-        value={`${devices.up} / ${devices.total}`}
-        note={listed(
-          `${devices.down} down`,
-          devices.unknown > 0 && `${devices.unknown} belum diketahui`,
-          devices.disabled > 0 && `${devices.disabled} nonaktif`,
-        )}
+        value={devices.up}
+        total={devices.total}
+        note={
+          devices.total === 0
+            ? 'Belum ada perangkat'
+            : listed(
+                `${devices.down} down`,
+                devices.unknown > 0 && `${devices.unknown} belum diketahui`,
+                devices.disabled > 0 && `${devices.disabled} nonaktif`,
+              )
+        }
+        shares={devices}
       />
       <Kpi
         icon={Zap}
-        tone={optics.critical > 0 ? 'bad' : 'neutral'}
+        // Nol juga terjadi bila belum ada redaman yang terbaca, jadi tidak diberi warna hijau.
+        tone={worst(optics, 'neutral')}
         label="Peringatan redaman"
         value={number(optics.critical + optics.warning)}
         note={`${optics.critical} kritis, ${optics.warning} peringatan`}
+        shares={{ degraded: optics.warning, down: optics.critical }}
       />
       <Kpi
         icon={BellRing}
-        tone={alerts.critical > 0 ? 'bad' : 'neutral'}
+        tone={worst(alerts, alerts.info > 0 ? 'neutral' : 'good')}
         label="Alert aktif"
         value={number(alerts.critical + alerts.warning + alerts.info)}
         note={`${alerts.critical} kritis, ${alerts.warning} peringatan`}
+        shares={{ info: alerts.info, degraded: alerts.warning, down: alerts.critical }}
       />
       <Kpi
         icon={Activity}
@@ -326,27 +387,44 @@ function Kpi({
   tone,
   label,
   value,
+  total,
   note,
+  shares,
   children,
 }: {
   icon: LucideIcon
-  tone: keyof typeof TONE
+  tone: Tone
   label: string
-  value: string
+  value: string | number
+  total?: number
   note: string
+  shares?: Shares
   children?: ReactNode
 }) {
+  const look = TONE[tone]
   return (
-    <div className="flex flex-col overflow-hidden rounded-lg bg-card ring-1 ring-foreground/10">
-      <div className="p-3">
-        <dt className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-          <Icon className="size-3.5 shrink-0" aria-hidden />
-          {label}
-        </dt>
-        <dd className={`mt-1 text-2xl font-semibold whitespace-nowrap tabular-nums ${TONE[tone]}`}>{value}</dd>
-        <dd className="mt-1 text-xs text-muted-foreground">{note}</dd>
+    <div className="overflow-hidden rounded-lg bg-card ring-1 ring-foreground/10">
+      <div className={`flex h-full flex-col ${look.card}`}>
+        <div className="p-3">
+          <dt className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+            <span className={`rounded-md p-1.5 ${look.icon}`}>
+              <Icon className="size-4 shrink-0" aria-hidden />
+            </span>
+            {label}
+          </dt>
+          <dd className={`mt-2 text-3xl leading-none font-semibold whitespace-nowrap tabular-nums ${look.value}`}>
+            {value}
+            {total !== undefined && <span className="text-lg font-medium text-muted-foreground"> / {total}</span>}
+          </dd>
+          <dd className="mt-2 text-xs text-muted-foreground">{note}</dd>
+        </div>
+        {children && <dd className="mt-auto">{children}</dd>}
+        {shares && (
+          <dd className="mt-auto px-3 pb-3">
+            <ShareBar shares={shares} className="h-1.5 rounded-full" />
+          </dd>
+        )}
       </div>
-      {children && <dd className="mt-auto">{children}</dd>}
     </div>
   )
 }

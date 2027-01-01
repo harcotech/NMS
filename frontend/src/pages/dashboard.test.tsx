@@ -63,5 +63,6 @@ it('status layanan tampil walau belum ada perangkat', async () => {
   expect(screen.getByText('25%')).toBeTruthy()
   expect(screen.getByText('HTTP 502')).toBeTruthy()
   expect(screen.getByText('Layanan up').closest('div')?.textContent).toContain('2 / 3')
+  expect(screen.getByText('Belum ada jalur')).toBeTruthy()
   expect(screen.getByText('Belum ada perangkat yang dipantau')).toBeTruthy()
 })

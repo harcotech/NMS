@@ -13,6 +13,16 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.10.1',
+    date: '2 Jan 2027',
+    title: 'Dashboard lebih jelas',
+    features: [
+      'Status layanan dan riwayat jalur tampil sebagai deretan balok. Gangguan beberapa detik pun terlihat sebagai satu balok merah.',
+      'Waktu respons terakhir tampil di samping nama layanan.',
+      'Kartu angka di atas mendapat warna menurut keadaannya dan garis perbandingan up dan down.',
+    ],
+  },
+  {
     version: 'v1.10.0',
     date: '2 Jan 2027',
     title: 'Disable dan Enable port MikroTik lewat SSH',

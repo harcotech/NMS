@@ -38,7 +38,7 @@ export function LinkTimeline({ range }: { range: TimeRange }) {
           <h2>Riwayat jalur</h2>
         </CardTitle>
       </CardHeader>
-      <CardContent className={query.isPlaceholderData ? 'opacity-50' : undefined}>
+      <CardContent className={`flex flex-1 flex-col ${query.isPlaceholderData ? 'opacity-50' : ''}`}>
         <QueryView query={query}>{(data) => <Rows data={data} />}</QueryView>
       </CardContent>
     </Card>

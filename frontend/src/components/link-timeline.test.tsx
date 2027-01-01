@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { AxiosHeaders } from 'axios'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it } from 'vitest'
@@ -44,6 +44,30 @@ it('menyebut lama gangguan tiap jalur dalam teks', async () => {
     'B -> C: Down 1 kali, 5 menit',
     'A -> B: Tidak ada gangguan',
   ])
+})
+
+it('menunjuk balok menampilkan waktu gangguan yang sebenarnya', async () => {
+  show([
+    {
+      id: '1',
+      name: 'A -> B',
+      changes: [
+        { at: '2026-12-01T00:00:00Z', status: 'up' },
+        { at: '2026-12-28T12:00:00Z', status: 'down' },
+        { at: '2026-12-28T12:00:09Z', status: 'up' },
+      ],
+    },
+  ])
+  const band = await screen.findByRole('img')
+  band.getBoundingClientRect = () => new DOMRect(0, 0, 600, 32)
+  // Rentangnya 24 jam dalam 60 balok: gangguan 9 detik di tengah hari ada di balok ke-31.
+  fireEvent.pointerMove(band, { clientX: 305, pointerType: 'mouse' })
+  expect(screen.getByText('Down, 9 detik')).toBeTruthy()
+  expect(screen.getByText(/19:00:00 WIB sampai .*19:00:09 WIB/)).toBeTruthy()
+  fireEvent.pointerMove(band, { clientX: 295, pointerType: 'mouse' })
+  expect(screen.queryByText('Down, 9 detik')).toBeNull()
+  // Keadaan yang tidak terjadi tidak perlu dijelaskan.
+  expect(screen.queryByText('Satu sisi down')).toBeNull()
 })
 
 it('tidak tampil bila belum ada jalur', async () => {
