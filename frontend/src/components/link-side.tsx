@@ -1,6 +1,6 @@
 import { Link } from 'react-router'
 
-import { LinkBadge } from '@/components/status'
+import { LinkBadge, OtdrBadge } from '@/components/status'
 import type { LinkSide } from '@/lib/api'
 
 export function LinkSideView({ side }: { side: LinkSide }) {
@@ -13,7 +13,11 @@ export function LinkSideView({ side }: { side: LinkSide }) {
         </Link>{' '}
         {side.if_name ?? `#${side.if_index}`}
       </p>
-      <LinkBadge admin={null} oper={side.oper_status} />
+      <div className="flex flex-wrap gap-1">
+        {/* Status port baru terbaca pada polling berikutnya. */}
+        <LinkBadge admin={side.otdr_until ? 2 : null} oper={side.oper_status} />
+        {side.otdr_until && <OtdrBadge until={side.otdr_until} />}
+      </div>
     </div>
   )
 }

@@ -11,7 +11,7 @@ Monitoring switch lewat SNMP v2c/v3. Rust (Axum API + worker Tokio terpisah), Po
 
 ## Struktur workspace
 
-- `crates/shared`: konfigurasi, kripto, database, klien SNMP, event. `crates/api`: REST dan WebSocket. `crates/worker`: polling, verifikasi port, status jalur, alert, notifikasi, pemeriksaan layanan (website, port, ping), dan pembacaan Netwatch MikroTik. Status jalur hanya diubah lewat `correlate::apply`; semua pesan keluar lewat `notification_outbox` dan dikirim `notify`, termasuk perintah sirine ke relay (`siren`).
+- `crates/shared`: konfigurasi, kripto, database, klien SNMP, event. `crates/api`: REST dan WebSocket. `crates/worker`: polling, verifikasi port, status jalur, alert, notifikasi, pemeriksaan layanan (website, port, ping), dan pembacaan Netwatch MikroTik. Satu-satunya penulisan ke perangkat adalah `otdr` (mematikan port sementara), dan hanya lewat skrip yang dipasang admin; jangan menambah `set` SNMP lain. Status jalur hanya diubah lewat `correlate::apply`; semua pesan keluar lewat `notification_outbox` dan dikirim `notify`, termasuk perintah sirine ke relay (`siren`).
 - `crates/collector`: penerima trap dan syslog. Tidak pernah mengubah status port; itu tugas polling. Di produksi hanya berjalan dengan `COMPOSE_PROFILES=collector`.
 - `crates/vpn-gateway`: memasang site dari `vpn_peers` ke WireGuard. **Satu-satunya container dengan `NET_ADMIN`**; jangan pernah memberikannya ke `api` atau `frontend`. Aturan kunci, CIDR, dan config ada di `crates/shared/src/vpn.rs`. Worker dan collector menumpang jaringannya lewat `deploy/vpn.yml`; `api` tidak, jadi uji SNMP ke site dititipkan ke worker.
 - `frontend/`: React. `migrations/`: SQLx. `deploy/` dan `deploy.sh`: produksi. Image dirakit GitHub di setiap push ke `main`

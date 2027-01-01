@@ -25,6 +25,7 @@ export type LiveEvent =
       at: string
     }
   | { type: 'link_status'; link_id: string; status: NetworkLink['status'] }
+  | { type: 'otdr'; device_id: string }
   | { type: 'logs' }
   | { type: 'notifications' }
   | { type: 'vpn' }
@@ -104,6 +105,8 @@ export function affected(event: LiveEvent): QueryKey[] {
       return [['summary'], ['services'], ['service-board'], ['alerts']]
     case 'link_status':
       return [['summary'], ['links']]
+    case 'otdr':
+      return [['links'], ['device', event.device_id]]
     case 'notifications':
       return [['summary'], ['notifications']]
     case 'vpn':

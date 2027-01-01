@@ -13,6 +13,17 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.9.0',
+    date: '1 Jan 2027',
+    title: 'Matikan port untuk OTDR',
+    features: [
+      'Port MikroTik bisa dimatikan sementara dari NMS supaya serat yang sedang menyala aman diukur dengan OTDR.',
+      'Port menyala lagi sendiri setelah 60 menit, juga bila NMS mati atau MikroTik-nya dinyalakan ulang.',
+      'Hanya port yang dipilih admin lewat Atur OTDR. Tombolnya untuk admin dan operator; teknisi melihat statusnya.',
+      'Grup WhatsApp dikabari siapa yang mematikan dan kapan port menyala lagi, dan notifikasi jalurnya ditahan selama itu.',
+    ],
+  },
+  {
     version: 'v1.8.2',
     date: '1 Jan 2027',
     title: 'Halaman Log yang lebih jelas',

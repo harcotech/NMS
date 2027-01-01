@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, CircleCheck, Pencil, PlugZap, Trash2 } from 'lucide-react'
+import { ArrowLeft, CircleCheck, Pencil, PlugZap, PowerOff, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 
@@ -7,10 +7,11 @@ import { Confirm } from '@/components/confirm'
 import { DeviceDialog } from '@/components/device-dialog'
 import { Pagination } from '@/components/fields'
 import { EmptyState, InlineError, QueryView } from '@/components/states'
-import { BAD, DeviceBadge, GOOD, LinkBadge, MaintenanceBadge, OpticalBadge } from '@/components/status'
+import { BAD, DeviceBadge, GOOD, LinkBadge, MaintenanceBadge, OpticalBadge, OtdrBadge } from '@/components/status'
 import { HealthCards } from '@/components/health-card'
 import { MaintenanceButton } from '@/components/maintenance'
 import { OpticsCard } from '@/components/optics-card'
+import { OtdrDialog, OtdrSwitch } from '@/components/otdr'
 import { PonPanel } from '@/components/pon-panel'
 import { TimeBar } from '@/components/time-bar'
 import { TrafficChart } from '@/components/traffic-chart'
@@ -60,11 +61,13 @@ export function DevicePage() {
   )
 }
 
+const MIKROTIK = '1.3.6.1.4.1.14988.'
+
 function Header({ device }: { device: Device }) {
   const { admin, operate } = usePermissions()
   const navigate = useNavigate()
   const client = useQueryClient()
-  const [dialog, setDialog] = useState<'edit' | 'delete'>()
+  const [dialog, setDialog] = useState<'edit' | 'delete' | 'otdr'>()
   const test = useMutation({
     mutationFn: async () =>
       (await api.post<SnmpTestResult>(`/devices/${device.id}/test-snmp`)).data,
@@ -95,6 +98,11 @@ function Header({ device }: { device: Device }) {
               </Button>
             </>
           )}
+          {admin && device.sys_object_id?.startsWith(MIKROTIK) && (
+            <Button variant="outline" onClick={() => setDialog('otdr')}>
+              <PowerOff aria-hidden /> Atur OTDR
+            </Button>
+          )}
           {admin && (
             <Button variant="destructive" onClick={() => setDialog('delete')}>
               <Trash2 aria-hidden /> Hapus
@@ -105,6 +113,7 @@ function Header({ device }: { device: Device }) {
       <InlineError error={test.error} />
       {test.data && !test.isPending && <TestResult result={test.data} />}
       {dialog === 'edit' && <DeviceDialog device={device} onClose={() => setDialog(undefined)} />}
+      {dialog === 'otdr' && <OtdrDialog device={device} onClose={() => setDialog(undefined)} />}
       {dialog === 'delete' && (
         <Confirm
           title={`Hapus ${device.name}?`}
@@ -295,10 +304,23 @@ function Interfaces({ device, time }: { device: Device; time: TimeControl }) {
                             </TableCell>
                             <TableCell>
                               <LinkBadge admin={iface.admin_status} oper={iface.oper_status} />
+                              {iface.otdr_until && (
+                                <span className="mt-1 block">
+                                  <OtdrBadge until={iface.otdr_until} />
+                                </span>
+                              )}
                               {iface.last_state_change_at && (
                                 <span className="block text-xs text-muted-foreground">
                                   sejak {stamp(iface.last_state_change_at)}
                                 </span>
+                              )}
+                              {operate && (iface.otdr_allowed || iface.otdr_until) && (
+                                <div className="mt-2">
+                                  <OtdrSwitch
+                                    port={{ interface_id: iface.id, name, device: device.name }}
+                                    until={iface.otdr_until}
+                                  />
+                                </div>
                               )}
                             </TableCell>
                             <TableCell className="text-right">{bps(iface.speed_bps)}</TableCell>

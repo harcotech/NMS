@@ -34,7 +34,7 @@ impl Topic {
             | Event::Service { .. }
             | Event::Notifications
             | Event::Vpn => Self::Dashboard,
-            Event::LinkEvent { .. } | Event::LinkStatus { .. } => Self::Links,
+            Event::LinkEvent { .. } | Event::LinkStatus { .. } | Event::Otdr { .. } => Self::Links,
             Event::Alerts { .. } | Event::ServiceAlerts { .. } | Event::System => Self::Alerts,
             Event::Logs => Self::Logs,
         }

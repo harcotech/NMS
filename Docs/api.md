@@ -31,6 +31,8 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `PATCH /devices/{id}/health` | operator | batas alert: `{cpu_limit?, memory_limit?, temperature_limit?}`, `null` mematikan |
 | `POST /devices/{id}/maintenance` | operator | `{duration_minutes}`, 1 sampai 10080 |
 | `DELETE /devices/{id}/maintenance` | operator | mengakhiri maintenance |
+| `GET, PUT, DELETE /devices/{id}/otdr` | admin | port yang boleh dimatikan untuk OTDR; `PUT {interface_ids}`. Lihat OTDR |
+| `GET /devices/{id}/otdr/commands` | admin | perintah MikroTik di `content`; **berisi kata sandi**, `no-store`, dan setiap pengambilan dicatat |
 | `GET /pops` | semua | `search`, `limit`, `offset` |
 | `POST /pops` | admin | `{name, code?, location?, notes?}` |
 | `GET /pops/{id}` | semua | |
@@ -44,6 +46,7 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `GET /devices/{id}/interfaces` | semua | `limit`, `offset`, `include_inactive`; baris `notPresent` yang sudah digantikan interface bernama sama, atau sesi MikroTik penggantinya (`<l2tp-NAMA-1>`), tidak disertakan dan jumlahnya ada di `hidden`, kecuali port milik jalur; memuat sampel terakhir, `is_sfp`, dan redaman di `optics` |
 | `GET /devices/{id}/metrics` | semua | ketersediaan, waktu respons, CPU, RAM, dan suhu |
 | `PATCH /interfaces/{id}` | operator | `{is_monitored}` |
+| `POST, DELETE /interfaces/{id}/otdr` | operator | matikan port 60 menit (diulang: diperpanjang), atau nyalakan lagi; selalu 200, hasilnya di `success` |
 | `GET /interfaces/{id}/metrics` | semua | trafik, error, discard |
 | `GET /interfaces/{id}/optics` | semua | keadaan SFP terakhir di `snapshot`, dan tren redaman |
 | `PATCH /interfaces/{id}/optics` | operator | `{rx_warn_low_dbm?, rx_crit_low_dbm?}` dalam dBm, `null` mematikan; 409 bila port belum pernah melaporkan SFP |
@@ -121,12 +124,12 @@ pemeriksaan tidak dikirim.
 - `q` mencari potongan teks di isi pesan, minimal 3 karakter, tanpa membedakan huruf besar.
 - Saat pindah halaman, kirim juga `from` dan `to` dari jawaban pertama.
 - Pencarian yang melewati 5 detik dihentikan dan dijawab 422 di field `from`.
-- `device_id` bernilai `null` bila pengirimnya belum terdaftar. `received_at` waktu NMS; `source_timestamp` jam perangkat.
-
-## CPU, RAM, dan suhu
 - `severity` berasal dari prioritas syslog. Format bawaan MikroTik tidak punya prioritas, jadi tingkatnya dibaca dari topik di awal
   pesan: `critical` 2, `error` 3, `warning` 4, `info` 6, `debug` 7. `null` bila keduanya tidak ada.
 - `event`: `link_down` atau `link_up` bila log itu mengabarkan port.
+- `device_id` bernilai `null` bila pengirimnya belum terdaftar. `received_at` waktu NMS; `source_timestamp` jam perangkat.
+
+## CPU, RAM, dan suhu
 
 - `health` di jawaban perangkat berisi `cpu_percent`, `memory_percent`, `temperature_c` (sensor terpanas di luar modul SFP),
   dan batas alert-nya: `cpu_limit`, `memory_limit`, `temperature_limit`.
@@ -155,6 +158,24 @@ pemeriksaan tidak dikirim.
 - `maintenance_until` bernilai `null` bila tidak sedang maintenance. Selama maintenance, alert tetap dicatat tetapi
   pesan WhatsApp ditahan. Maintenance jalur menahan alert kedua portnya. Alert yang masih terbuka dikirim setelah
   maintenance berakhir.
+
+## OTDR
+
+Port MikroTik bisa dimatikan sementara supaya serat yang sedang menyala aman diukur dengan OTDR. Ini satu-satunya hal yang
+ditulis NMS ke perangkat.
+
+- Hanya untuk MikroTik yang alamat IP-nya ada di jaringan site VPN. Selain itu `blocked` berisi `not_mikrotik` atau
+  `not_vpn`, dan `PUT` ditolak (409).
+- NMS memakai akun SNMPv3 terpisah yang hanya bisa menjalankan skrip milik port yang diizinkan. Skrip, akun, dan kata
+  sandinya dipasang admin dengan menempel isi `/otdr/commands`, dan ditempel ulang setiap kali pilihan port berubah.
+- RouterOS sendiri yang menyalakan port lagi setelah 60 menit, jadi port tetap kembali walau NMS mati.
+- `POST` dan `DELETE` menjawab `{success, message, until}`. `success: true` dengan `message` berarti perintah terkirim,
+  tetapi perangkatnya tidak menjawab lagi.
+- `otdr_allowed` dan `otdr_until` ada di `/devices/{id}/interfaces` dan di kedua sisi `/links`. `otdr_until` `null` bila
+  port tidak sedang dimatikan.
+- Selama port mati, jalurnya masuk maintenance dan grup dikabari `[OTDR]`, lalu `[OTDR SELESAI]` saat menyala lagi.
+- `PUT` dan `DELETE` ditolak (409) selama masih ada port yang mati. Jawaban `DELETE` adalah perintah pembersih untuk
+  MikroTik.
 
 ## Layanan
 
@@ -256,6 +277,7 @@ Pesan hanya penunjuk apa yang berubah. Klien mengambil datanya lewat REST, jadi 
 | `{"type":"system"}` | alerts | alert server NMS sendiri (disk atau backup) berubah |
 | `{"type":"link_event","device_id","interface_id","state","source","at"}` | links | perangkat melaporkan port `up` atau `down` lewat `trap` atau `syslog`; belum diverifikasi. `interface_id` `null` bila portnya belum dikenal |
 | `{"type":"link_status","link_id","status"}` | links | status jalur berubah, sudah diverifikasi ke kedua sisinya |
+| `{"type":"otdr","device_id"}` | links | port perangkat ini dimatikan atau dinyalakan untuk OTDR, atau izinnya berubah |
 | `{"type":"notifications"}` | dashboard | antrean notifikasi atau keadaan gateway berubah |
 | `{"type":"logs"}` | logs | ada log perangkat baru; paling sering sekali per detik |
 | `{"type":"resync"}` | selalu | ada event yang mungkin terlewat; muat ulang semuanya |

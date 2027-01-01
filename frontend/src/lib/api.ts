@@ -138,7 +138,34 @@ export interface Pop {
   updated_at: string
 }
 
-export interface LinkSide {
+/** Port yang boleh dimatikan untuk OTDR, dan kapan MikroTik menyalakannya lagi bila sedang mati. */
+export interface PortOtdr {
+  otdr_allowed: boolean
+  otdr_until: string | null
+}
+
+export interface OtdrSettings {
+  blocked: 'not_mikrotik' | 'not_vpn' | null
+  ready: boolean
+  minutes: number
+  ports: {
+    interface_id: string
+    name: string
+    alias: string | null
+    is_sfp: boolean
+    link_name: string | null
+    oper_status: number | null
+    allowed: boolean
+  }[]
+}
+
+export interface OtdrAnswer {
+  success: boolean
+  message: string | null
+  until: string | null
+}
+
+export interface LinkSide extends PortOtdr {
   pop_id: string | null
   pop_name: string | null
   device_id: string
@@ -173,7 +200,7 @@ export interface SnmpTestResult {
   error?: { code: string; message: string }
 }
 
-export interface Interface {
+export interface Interface extends PortOtdr {
   id: string
   device_id: string
   if_index: number
@@ -331,6 +358,7 @@ export interface DeviceLog {
   severity: number | null
   app_name: string | null
   message: string
+  event: 'link_down' | 'link_up' | null
   source_timestamp: string | null
   received_at: string
 }
@@ -358,7 +386,6 @@ export interface Channel {
 }
 
 export type SirenTrigger = 'link_down' | 'device_down' | 'service_down' | 'interface_down'
-  event: 'link_down' | 'link_up' | null
 
 export interface Siren {
   /** Nomor keluaran relay, mulai dari 0. */
