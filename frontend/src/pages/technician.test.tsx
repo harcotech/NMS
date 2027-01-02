@@ -16,7 +16,21 @@ const ALLOWED = [
 ]
 const side = { pop_id: null, pop_name: 'POP Pamah', device_id: 'd1', device_name: 'sw-pamah', interface_id: 'i1' }
 const port = { if_index: 2, if_name: 'sfp2', if_alias: null, oper_status: 2 }
+const sfp = (name: string, is_active: boolean) => ({
+  interface_id: name,
+  if_index: 1,
+  if_name: name,
+  if_alias: null,
+  oper_status: is_active ? 1 : 2,
+  is_active,
+  device_id: 'd1',
+  device_name: 'sw-pamah',
+  poll_interval_sec: 60,
+  pop_name: null,
+  snapshot: { status: 'ok', rx_power_dbm: -9, tx_power_dbm: null, temperature_c: null, updated_at: '2026-12-26T00:00:00Z' },
+})
 const DATA: Record<string, unknown> = {
+  '/optics': { items: [sfp('sfp-dipakai', true), sfp('sfp-kosong', false)], total: 2, hidden: 0 },
   '/auth/refresh': {
     access_token: 'x',
     expires_in: 900,
@@ -125,6 +139,9 @@ it('teknisi hanya mendapat dashboard, tanpa menu atau tombol pengaturan', async 
   expect(await screen.findByText('ether7')).toBeTruthy()
   expect(await screen.findByText('Pamah - Mahadir')).toBeTruthy()
   expect(await screen.findByText('1 ONU offline')).toBeTruthy()
+  expect(await screen.findByText('sw-pamah sfp-dipakai')).toBeTruthy()
+  expect(screen.queryByText('sw-pamah sfp-kosong')).toBeNull()
+  expect(screen.getByText('1 port tidak aktif disembunyikan')).toBeTruthy()
 
   expect(screen.queryAllByRole('link')).toEqual([])
   expect(screen.queryByRole('navigation')).toBeNull()

@@ -212,6 +212,9 @@ pub struct Filter {
     pop_id: Option<Uuid>,
     #[validate(length(max = 128, message = "maksimal 128 karakter"))]
     search: Option<String>,
+    /// Sertakan juga port yang tidak tersambung.
+    #[serde(default)]
+    include_inactive: bool,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -221,6 +224,8 @@ pub struct Port {
     if_name: Option<String>,
     if_alias: Option<String>,
     oper_status: Option<i16>,
+    /// Lihat `active!`.
+    is_active: bool,
     device_id: Uuid,
     device_name: String,
     poll_interval_sec: i32,
@@ -233,10 +238,22 @@ pub struct Port {
 pub struct PortList {
     items: Vec<Port>,
     total: i64,
+    /// Port tidak aktif yang cocok dengan saringan, tetapi tidak disertakan.
+    hidden: i64,
+}
+
+/// Port yang tersambung, atau yang statusnya tidak dilaporkan. Port milik jalur selalu termasuk: bila kabelnya
+/// putus, justru port itu yang dicari.
+macro_rules! active {
+    () => {
+        "(i.oper_status IS NULL OR i.oper_status = 1
+          OR EXISTS (SELECT FROM network_links l
+                     WHERE i.id IN (l.a_interface_id, l.b_interface_id)))"
+    };
 }
 
 macro_rules! ports {
-    ($columns:expr, $tail:literal) => {
+    ($columns:expr, $tail:expr) => {
         concat!(
             "SELECT ",
             $columns,
@@ -265,27 +282,50 @@ pub async fn list(
     ApiQuery(filter): ApiQuery<Filter>,
 ) -> ApiResult<Json<PortList>> {
     const ITEMS: &str = ports!(
-        "o.*, i.if_index, coalesce(i.if_name, i.if_descr) AS if_name, i.if_alias, i.oper_status,
-         d.id AS device_id, d.name AS device_name, d.poll_interval_sec, p.name AS pop_name",
-        "ORDER BY array_position(ARRAY['critical', 'warning', 'ok', 'unknown'], o.status),
-                  lower(d.name), i.if_index, i.id LIMIT $4 OFFSET $5"
+        concat!(
+            "o.*, i.if_index, coalesce(i.if_name, i.if_descr) AS if_name, i.if_alias, i.oper_status,
+             d.id AS device_id, d.name AS device_name, d.poll_interval_sec, p.name AS pop_name, ",
+            active!(),
+            " AS is_active"
+        ),
+        concat!(
+            "AND ($4 OR ",
+            active!(),
+            ") ORDER BY array_position(ARRAY['critical', 'warning', 'ok', 'unknown'], o.status),
+                        lower(d.name), i.if_index, i.id LIMIT $5 OFFSET $6"
+        )
     );
-    const TOTAL: &str = ports!("count(*)", "");
+    const COUNTS: &str = ports!(
+        concat!(
+            "count(*) FILTER (WHERE $4 OR ",
+            active!(),
+            "), count(*) FILTER (WHERE NOT ($4 OR ",
+            active!(),
+            "))"
+        ),
+        ""
+    );
     let items = sqlx::query_as(ITEMS)
         .bind(filter.status)
         .bind(filter.pop_id)
         .bind(&filter.search)
+        .bind(filter.include_inactive)
         .bind(filter.limit)
         .bind(filter.offset)
         .fetch_all(&state.db)
         .await?;
-    let total = sqlx::query_scalar(TOTAL)
+    let (total, hidden) = sqlx::query_as(COUNTS)
         .bind(filter.status)
         .bind(filter.pop_id)
         .bind(&filter.search)
+        .bind(filter.include_inactive)
         .fetch_one(&state.db)
         .await?;
-    Ok(Json(PortList { items, total }))
+    Ok(Json(PortList {
+        items,
+        total,
+        hidden,
+    }))
 }
 
 /// Turun 3 dB berarti cahayanya tinggal separuh, 6 dB tinggal seperempat.

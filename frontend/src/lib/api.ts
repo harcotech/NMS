@@ -295,6 +295,8 @@ export interface OpticsPort {
   if_name: string | null
   if_alias: string | null
   oper_status: number | null
+  /** Tersambung, atau dipakai sebuah jalur. */
+  is_active: boolean
   device_id: string
   device_name: string
   poll_interval_sec: number
@@ -703,10 +705,10 @@ export interface AvailabilityReport {
 }
 
 /** Semua halaman sebuah daftar, untuk pilihan di formulir. */
-export async function fetchAll<T>(url: string): Promise<T[]> {
+export async function fetchAll<T>(url: string, filter: Record<string, unknown> = {}): Promise<T[]> {
   const items: T[] = []
   for (;;) {
-    const params = { limit: 200, offset: items.length }
+    const params = { ...filter, limit: 200, offset: items.length }
     const { data } = await api.get<Page<T>>(url, { params })
     items.push(...data.items)
     if (data.items.length === 0 || items.length >= data.total) return items

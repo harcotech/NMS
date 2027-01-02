@@ -107,16 +107,28 @@ export function DashboardPage() {
             <LinkBoard />
             <LinkTimeline range={time.range} />
           </div>
-          <OpticsGauges />
-          <div className={PAIRS}>
-            <HealthPanel />
-            {data && <TopInterfaces rows={data.top_interfaces} />}
-            {data && <PopStatus pops={data.pops} />}
-          </div>
+          <Equipment data={data} />
           {data && <NotYet data={data} />}
         </>
       )}
     </div>
+  )
+}
+
+/** Meter SFP yang hanya sedikit berbagi baris dengan panel lain, supaya kartunya tidak melebar. */
+function Equipment({ data }: { data: Summary | undefined }) {
+  const active = useOptics().data?.filter((port) => port.is_active).length
+  const few = active !== undefined && active <= 3
+  return (
+    <>
+      {!few && <OpticsGauges />}
+      <div className={PAIRS}>
+        {few && <OpticsGauges />}
+        <HealthPanel />
+        {data && <TopInterfaces rows={data.top_interfaces} />}
+        {data && <PopStatus pops={data.pops} />}
+      </div>
+    </>
   )
 }
 

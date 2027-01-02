@@ -1,16 +1,17 @@
+import { Zap } from 'lucide-react'
 import { Link } from 'react-router'
 
-import { QueryView } from '@/components/states'
+import { QueryView, Quiet } from '@/components/states'
 import { OpticalBadge } from '@/components/status'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import type { OpticsPort } from '@/lib/api'
 import { ago, dbm, number } from '@/lib/format'
 import { closestToLimit, GAUGE_MAX, GAUGE_MIN, isStale, onArc, type Zone, zones } from '@/lib/gauge'
-import { useOptics } from '@/lib/optics'
+import { inactiveNote, useOptics } from '@/lib/optics'
 
 const SHOWN = 6
 
-/** Tidak tampil bila belum ada SFP yang terbaca. */
+/** Hanya port yang aktif. Tidak tampil bila belum ada SFP yang terbaca. */
 export function OpticsGauges() {
   const query = useOptics()
   if (query.data?.length === 0) return null
@@ -23,25 +24,33 @@ export function OpticsGauges() {
       </CardHeader>
       <CardContent>
         <QueryView query={query}>
-          {(items) => (
-            <>
-              <ul className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-3">
-                {closestToLimit(items)
-                  .slice(0, SHOWN)
-                  .map((port) => (
-                    <Gauge key={port.interface_id} port={port} />
-                  ))}
-              </ul>
-              <p className="mt-3 flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
-                Yang bermasalah atau paling dekat ke batasnya lebih dulu.
-                {items.length > SHOWN && (
-                  <Link to="/optics" className="hover:underline">
-                    Lihat semua {number(items.length)} port
-                  </Link>
-                )}
-              </p>
-            </>
-          )}
+          {(all) => {
+            const items = all.filter((port) => port.is_active)
+            const note = inactiveNote(all)
+            if (items.length === 0) return <Quiet icon={Zap}>{note}</Quiet>
+            return (
+              <>
+                <ul className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-3">
+                  {closestToLimit(items)
+                    .slice(0, SHOWN)
+                    .map((port) => (
+                      <Gauge key={port.interface_id} port={port} />
+                    ))}
+                </ul>
+                <p className="mt-3 flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
+                  <span>
+                    Yang bermasalah atau paling dekat ke batasnya lebih dulu.
+                    {note && ` ${note}.`}
+                  </span>
+                  {items.length > SHOWN && (
+                    <Link to="/optics" className="hover:underline">
+                      Lihat semua {number(items.length)} port
+                    </Link>
+                  )}
+                </p>
+              </>
+            )
+          }}
         </QueryView>
       </CardContent>
     </Card>

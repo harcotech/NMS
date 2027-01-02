@@ -13,6 +13,15 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.10.6',
+    date: '2 Jan 2027',
+    title: 'Redaman hanya menampilkan port SFP yang aktif',
+    features: [
+      'Port SFP yang tidak tersambung tidak lagi tampil di dashboard, dashboard teknisi, dan halaman Redaman. Jumlahnya tetap disebut, dan di halaman Redaman bisa ditampilkan lagi.',
+      'Port yang dipakai sebuah jalur tetap tampil walau sedang down.',
+    ],
+  },
+  {
     version: 'v1.10.5',
     date: '2 Jan 2027',
     title: 'Dashboard lebih rapi, dan pantauan sosmed',

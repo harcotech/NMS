@@ -5,7 +5,7 @@ import { type ReactNode, useState } from 'react'
 import { Brand, ThemeToggle } from '@/components/brand'
 import { HealthFigures } from '@/components/health-figures'
 import { PonPanel } from '@/components/pon-panel'
-import { EmptyState, InlineError, QueryView } from '@/components/states'
+import { EmptyState, InlineError, QueryView, Quiet } from '@/components/states'
 import { DeviceBadge, LinkBadge, MaintenanceBadge, OpticalBadge, PathBadge, SeverityBadge } from '@/components/status'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -25,6 +25,7 @@ import { ago, bps, dbm, duration, number, stamp } from '@/lib/format'
 import { EDGE, worstFirst } from '@/lib/links'
 import { LIVE, useLive, useLiveUpdates } from '@/lib/live'
 import { useNow } from '@/lib/now'
+import { inactiveNote, useOptics } from '@/lib/optics'
 import { useSummary } from '@/lib/summary'
 import { Kpis, WorkerTrouble } from '@/pages/dashboard'
 
@@ -35,12 +36,7 @@ import { Kpis, WorkerTrouble } from '@/pages/dashboard'
 export function TechnicianPage() {
   useLiveUpdates(useQueryClient())
   const summary = useSummary()
-  const optics = useQuery({
-    queryKey: ['optics', 'all'],
-    // Polling tidak mengirim event untuk redaman, dan nilainya hanya berubah tiap 5 menit.
-    refetchInterval: 60_000,
-    queryFn: () => fetchAll<OpticsPort>('/optics'),
-  })
+  const optics = useOptics()
   return (
     <div className="min-h-svh bg-background">
       <Header />
@@ -325,50 +321,56 @@ function Ports({ device }: { device: string }) {
 }
 
 /** Urutannya dari server: kritis, peringatan, aman, lalu belum dinilai. */
-function Optics({ ports }: { ports: OpticsPort[] }) {
-  if (ports.length === 0) {
+function Optics({ ports: all }: { ports: OpticsPort[] }) {
+  if (all.length === 0) {
     return (
       <EmptyState icon={Zap} title="Belum ada data SFP">
         Terisi otomatis dari switch yang melaporkan redaman.
       </EmptyState>
     )
   }
+  const ports = all.filter((port) => port.is_active)
+  const note = inactiveNote(all)
+  if (ports.length === 0) return <Quiet icon={Zap}>{note}</Quiet>
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Port</TableHead>
-          <TableHead>Redaman RX</TableHead>
-          <TableHead>Status port</TableHead>
-          <TableHead className="text-right">Daya TX</TableHead>
-          <TableHead className="text-right">Suhu</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody className="tabular-nums">
-        {ports.map((port) => (
-          <TableRow key={port.interface_id}>
-            <TableCell>
-              <span className="font-medium">
-                {port.device_name} {port.if_name ?? `#${port.if_index}`}
-              </span>
-              <span className="block text-xs text-muted-foreground">{port.if_alias ?? port.pop_name}</span>
-            </TableCell>
-            <TableCell>
-              <span className="flex flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-2">
-                {dbm(port.snapshot.rx_power_dbm)}
-                <OpticalBadge status={port.snapshot.status} rx={port.snapshot.rx_power_dbm} />
-              </span>
-            </TableCell>
-            <TableCell>
-              <LinkBadge admin={null} oper={port.oper_status} />
-            </TableCell>
-            <TableCell className="text-right">{dbm(port.snapshot.tx_power_dbm)}</TableCell>
-            <TableCell className="text-right">
-              {port.snapshot.temperature_c == null ? '-' : `${number(port.snapshot.temperature_c, 1)} °C`}
-            </TableCell>
+    <>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Port</TableHead>
+            <TableHead>Redaman RX</TableHead>
+            <TableHead>Status port</TableHead>
+            <TableHead className="text-right">Daya TX</TableHead>
+            <TableHead className="text-right">Suhu</TableHead>
           </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+        </TableHeader>
+        <TableBody className="tabular-nums">
+          {ports.map((port) => (
+            <TableRow key={port.interface_id}>
+              <TableCell>
+                <span className="font-medium">
+                  {port.device_name} {port.if_name ?? `#${port.if_index}`}
+                </span>
+                <span className="block text-xs text-muted-foreground">{port.if_alias ?? port.pop_name}</span>
+              </TableCell>
+              <TableCell>
+                <span className="flex flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-2">
+                  {dbm(port.snapshot.rx_power_dbm)}
+                  <OpticalBadge status={port.snapshot.status} rx={port.snapshot.rx_power_dbm} />
+                </span>
+              </TableCell>
+              <TableCell>
+                <LinkBadge admin={null} oper={port.oper_status} />
+              </TableCell>
+              <TableCell className="text-right">{dbm(port.snapshot.tx_power_dbm)}</TableCell>
+              <TableCell className="text-right">
+                {port.snapshot.temperature_c == null ? '-' : `${number(port.snapshot.temperature_c, 1)} °C`}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      {note && <p className="mt-2 text-xs text-muted-foreground">{note}</p>}
+    </>
   )
 }

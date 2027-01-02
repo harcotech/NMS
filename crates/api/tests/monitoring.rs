@@ -518,6 +518,34 @@ async fn optical_limits_and_port_list(db: PgPool) -> TestResult {
         sqlx::raw_sql(on).execute(&app.db).await?;
     }
 
+    // Port tanpa sambungan disembunyikan dan dihitung, kecuali diminta atau dipakai sebuah jalur.
+    sqlx::raw_sql("UPDATE interfaces SET oper_status = 2 WHERE if_index = 1")
+        .execute(&app.db)
+        .await?;
+    let counts = |reply: &Value| json!([reply["total"], reply["hidden"]]);
+    let reply = list("").await?;
+    assert_eq!(counts(&reply.json), json!([1, 1]), "{}", reply.text);
+    assert_eq!(reply.json["items"][0]["if_index"], 2);
+    assert_eq!(
+        counts(&list("?status=warning").await?.json),
+        json!([0, 1]),
+        "saringan lain tetap berlaku"
+    );
+    let reply = list("?include_inactive=true").await?;
+    assert_eq!(counts(&reply.json), json!([2, 0]));
+    assert_eq!(reply.json["items"][0]["is_active"], false);
+    sqlx::raw_sql(
+        "INSERT INTO network_links (name, a_device_id, a_interface_id, b_device_id, b_interface_id)
+         SELECT 'jalur', a.device_id, a.id, b.device_id, b.id FROM interfaces a, interfaces b
+         WHERE a.if_index = 1 AND b.if_index = 2",
+    )
+    .execute(&app.db)
+    .await?;
+    let reply = list("").await?;
+    assert_eq!(counts(&reply.json), json!([2, 0]), "{}", reply.text);
+    assert_eq!(reply.json["items"][0]["is_active"], true);
+    assert_eq!(reply.json["items"][0]["oper_status"], 2);
+
     // `null` mematikan pemeriksaan; yang tidak dikirim tetap.
     let reply = set(&operator, json!({"rx_warn_low_dbm": null})).await?;
     assert!(reply.json["rx_warn_low_dbm"].is_null());

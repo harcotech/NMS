@@ -42,8 +42,8 @@ export function isStale({ snapshot, poll_interval_sec }: OpticsPort): boolean {
 const RANK = { critical: 0, warning: 1, ok: 2, unknown: 3 }
 
 /**
- * Yang bermasalah lebih dulu, lalu yang paling dekat ke batasnya. Port yang down di belakang: tanpa kabel nilainya
- * selalu kritis, dan putusnya sudah punya alert sendiri.
+ * Yang bermasalah lebih dulu, lalu yang paling dekat ke batasnya. Port jalur yang down di belakang: nilainya selalu
+ * kritis, dan putusnya sudah punya alert sendiri.
  */
 export function closestToLimit(ports: OpticsPort[]): OpticsPort[] {
   const margin = ({ snapshot: s }: OpticsPort) =>
