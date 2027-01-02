@@ -220,6 +220,8 @@ export interface Interface extends PortControl {
   optics: {
     rx_power_dbm: number | null
     tx_power_dbm: number | null
+    /** Suhu modulnya, bukan suhu perangkat. */
+    temperature_c: number | null
     /** `null` bila port ini belum pernah melaporkan SFP. */
     optical_status: OpticalStatus | null
   }

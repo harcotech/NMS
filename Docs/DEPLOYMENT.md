@@ -102,6 +102,9 @@ Jalankan dari `/opt/nms`, diawali `sudo docker compose`. Jangan menambahkan `-f`
 Nilai opsional di `.env`: `SNMP_MAX_CONCURRENCY`, `SNMP_TIMEOUT_MS`, `SNMP_MAX_RETRIES`, `METRICS_RETENTION_DAYS`,
 `RUST_LOG`.
 
+`METRICS_RETENTION_DAYS` (bawaan 30) juga berlaku untuk interface lama: sesi VPN atau PPP yang sudah digantikan sesi baru
+dihapus setelah selama itu tidak terlihat. Port milik jalur dan port yang dipilih di Kontrol port tidak ikut dihapus.
+
 Jalankan tepat satu `worker` dan satu `api`. Dua worker mencatat sampel dobel; tiket WebSocket dan batas percobaan
 login hanya ada di memori satu proses API.
 
@@ -270,6 +273,15 @@ Halaman perangkat, **Kontrol port**:
   batasnya.
 - Suhu yang dipakai adalah sensor terpanas di luar modul SFP.
 - Perangkat yang tidak menjawab tabel ini dicoba lagi 5 menit kemudian; status dan trafiknya tetap dibaca di setiap polling.
+
+### Paket rusak dan paket dibuang
+
+- **Error** adalah paket yang rusak; sebabnya biasanya kabel, konektor, atau SFP. **Discard** adalah paket utuh yang dibuang
+  perangkat; sebabnya biasanya port penuh (arah keluar) atau VLAN yang tidak terdaftar di port itu (arah masuk).
+- Keduanya dinilai terpisah per arah, dalam persen dari paket di port itu. Batas bawaannya 0,01% untuk error dan 1% untuk
+  discard, dan jumlahnya sedikitnya 60 per menit. Tingkatnya peringatan.
+- Perangkat yang tidak menghitung paketnya dinilai dari jumlah per menit saja.
+- Interface VLAN seperti `VLAN-IF28` atau `Vlan28` tidak dinilai, karena hitungannya mengulang port fisiknya.
 
 ### OLT dan ONU
 

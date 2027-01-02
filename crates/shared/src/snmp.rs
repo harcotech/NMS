@@ -168,6 +168,9 @@ pub struct InterfaceSample {
     pub oper_status: Option<i16>,
     pub rx: Option<Counter>,
     pub tx: Option<Counter>,
+    /// Paket unicast; pembanding untuk error dan discard.
+    pub rx_packets: Option<Counter>,
+    pub tx_packets: Option<Counter>,
     pub rx_errors: Option<u32>,
     pub tx_errors: Option<u32>,
     pub rx_discards: Option<u32>,
@@ -396,6 +399,17 @@ impl Session {
                 self.cells(&if_table, 16, only).await?,
             )
         };
+        let hc_in_packets = self.cells(&if_x_table, 7, only).await?;
+        let hc_out_packets = self.cells(&if_x_table, 11, only).await?;
+        let (low_in_packets, low_out_packets) =
+            if complete(&hc_in_packets) && complete(&hc_out_packets) {
+                (BTreeMap::new(), BTreeMap::new())
+            } else {
+                (
+                    self.cells(&if_table, 11, only).await?,
+                    self.cells(&if_table, 17, only).await?,
+                )
+            };
         let speed = self.cells(&if_table, 5, only).await?;
         let mac = self.cells(&if_table, 6, only).await?;
         let admin = self.cells(&if_table, 7, only).await?;
@@ -436,8 +450,10 @@ impl Session {
                 speed_bps: speed_bps(high_speed.get(index), speed.get(index)),
                 admin_status: status(admin.get(index)),
                 oper_status: status(oper.get(index)),
-                rx: octets(hc_in.get(index), low_in.get(index)),
-                tx: octets(hc_out.get(index), low_out.get(index)),
+                rx: counter(hc_in.get(index), low_in.get(index)),
+                tx: counter(hc_out.get(index), low_out.get(index)),
+                rx_packets: counter(hc_in_packets.get(index), low_in_packets.get(index)),
+                tx_packets: counter(hc_out_packets.get(index), low_out_packets.get(index)),
                 rx_errors: unsigned(rx_errors.get(index)),
                 tx_errors: unsigned(tx_errors.get(index)),
                 rx_discards: unsigned(rx_discards.get(index)),
@@ -469,7 +485,7 @@ fn status(value: Option<&Value>) -> Option<i16> {
     }
 }
 
-fn octets(high: Option<&Value>, low: Option<&Value>) -> Option<Counter> {
+fn counter(high: Option<&Value>, low: Option<&Value>) -> Option<Counter> {
     match (high, low) {
         (Some(Value::Counter64(value)), _) => Some(Counter {
             value: *value,

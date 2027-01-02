@@ -12,12 +12,22 @@ pub struct Previous {
     pub interfaces: HashMap<i32, InterfaceSample>,
 }
 
+/// Paket yang rusak atau dibuang di satu arah.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Loss {
+    pub per_minute: f64,
+    /// Bagian dari paket di arah itu. `None` bila perangkat tidak menghitung paketnya.
+    pub percent: Option<f64>,
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Rates {
     pub rx_bps: Option<i64>,
     pub tx_bps: Option<i64>,
-    /// Error dan discard, dua arah, per menit.
-    pub errors_per_minute: Option<f64>,
+    pub rx_errors: Option<Loss>,
+    pub tx_errors: Option<Loss>,
+    pub rx_discards: Option<Loss>,
+    pub tx_discards: Option<Loss>,
 }
 
 /// `sysUpTime` turun berarti perangkat reboot (atau penghitungnya berputar setelah 497 hari).
@@ -35,19 +45,46 @@ pub fn bits_per_second(previous: Counter, current: Counter, seconds: f64) -> Opt
     (bps < i64::MAX as f64).then_some(bps.round() as i64)
 }
 
+/// `packets` adalah paket yang berhasil lewat, sebelum dan sesudah. Counter paket yang melompat membuat hasilnya
+/// `None`, supaya port ramai tidak dinilai dari jumlahnya saja.
+fn loss(
+    lost: (Option<u32>, Option<u32>),
+    packets: (Option<Counter>, Option<Counter>),
+    seconds: f64,
+) -> Option<Loss> {
+    let lost = f64::from(lost.1?.checked_sub(lost.0?)?);
+    if seconds <= 0.0 {
+        return None;
+    }
+    let percent = match packets {
+        (_, None) => None,
+        (before, Some(after)) => {
+            let before = before.filter(|b| b.wide == after.wide)?;
+            let passed = after.value.checked_sub(before.value)? as f64;
+            Some(if lost > 0.0 {
+                lost * 100.0 / (lost + passed)
+            } else {
+                0.0
+            })
+        }
+    };
+    Some(Loss {
+        per_minute: lost * 60.0 / seconds,
+        percent,
+    })
+}
+
 pub fn rates(previous: &InterfaceSample, current: &InterfaceSample, seconds: f64) -> Rates {
     let bps = |p: Option<Counter>, c: Option<Counter>| bits_per_second(p?, c?, seconds);
-    let errors = |s: &InterfaceSample| [s.rx_errors, s.tx_errors, s.rx_discards, s.tx_discards];
-    let deltas: Vec<u32> = errors(previous)
-        .into_iter()
-        .zip(errors(current))
-        .filter_map(|(p, c)| c?.checked_sub(p?))
-        .collect();
-    let total: f64 = deltas.iter().copied().map(f64::from).sum();
+    let received = |p, c| loss((p, c), (previous.rx_packets, current.rx_packets), seconds);
+    let sent = |p, c| loss((p, c), (previous.tx_packets, current.tx_packets), seconds);
     Rates {
         rx_bps: bps(previous.rx, current.rx),
         tx_bps: bps(previous.tx, current.tx),
-        errors_per_minute: (!deltas.is_empty() && seconds > 0.0).then_some(total * 60.0 / seconds),
+        rx_errors: received(previous.rx_errors, current.rx_errors),
+        tx_errors: sent(previous.tx_errors, current.tx_errors),
+        rx_discards: received(previous.rx_discards, current.rx_discards),
+        tx_discards: sent(previous.tx_discards, current.tx_discards),
     }
 }
 
@@ -102,8 +139,38 @@ mod tests {
             tx_errors: Some(3),
             ..InterfaceSample::default()
         };
-        assert_eq!(rates(&before, &after, 30.0).errors_per_minute, Some(60.0));
+        let found = rates(&before, &after, 30.0);
+        let uncounted = Loss {
+            per_minute: 60.0,
+            percent: None,
+        };
+        assert_eq!((found.rx_errors, found.tx_errors), (Some(uncounted), None));
         let empty = InterfaceSample::default();
-        assert_eq!(rates(&empty, &after, 30.0).errors_per_minute, None);
+        assert_eq!(rates(&empty, &after, 30.0).rx_errors, None);
+    }
+
+    #[test]
+    fn losses_are_a_share_of_their_own_direction() {
+        let sample = |lost, rx, tx| InterfaceSample {
+            rx_discards: Some(lost),
+            tx_discards: Some(lost),
+            rx_packets: rx,
+            tx_packets: tx,
+            ..InterfaceSample::default()
+        };
+        let before = sample(0, Some(wide(1000)), Some(narrow(4_294_967_000)));
+        let after = sample(100, Some(wide(10_900)), Some(narrow(500)));
+        let found = rates(&before, &after, 60.0);
+        let one_percent = Loss {
+            per_minute: 100.0,
+            percent: Some(1.0),
+        };
+        // Counter paket 32-bit di arah keluar berputar.
+        assert_eq!(
+            (found.rx_discards, found.tx_discards),
+            (Some(one_percent), None)
+        );
+        let idle = rates(&before, &before, 60.0).rx_discards;
+        assert_eq!(idle.and_then(|l| l.percent), Some(0.0));
     }
 }

@@ -132,6 +132,60 @@ async fn stores_inventory_and_traffic(db: PgPool) -> AnyResult<()> {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn lost_packets_are_judged_by_their_share(db: PgPool) -> AnyResult<()> {
+    const VLAN: u32 = 3;
+    let mib = Mib::switch();
+    mib.set(&[2, 2, 1, 2, VLAN], Value::OctetString("VLAN-IF28".into()));
+    for (column, value) in [(7, 1), (8, 1)] {
+        mib.set(&[2, 2, 1, column, VLAN], Value::Integer(value));
+    }
+    let count = |port: u32, discarded: u32, damaged: u32, passed: u32| {
+        mib.set(&[2, 2, 1, 17, port], Value::Counter32(passed));
+        mib.set(&[2, 2, 1, 11, port], Value::Counter32(passed));
+        mib.set(&[2, 2, 1, 19, port], Value::Counter32(discarded));
+        mib.set(&[2, 2, 1, 14, port], Value::Counter32(damaged));
+    };
+    for port in 1..=VLAN {
+        count(port, 0, 0, 0);
+    }
+    let agent = agent(&mib, 0)?;
+    let mut f = Fixture::new(&db, agent.port).await?;
+    f.poll().await?;
+    // Alert dari versi yang menjumlahkan error dan discard.
+    sqlx::query(
+        "INSERT INTO alerts (device_id, interface_id, rule_type, severity, message, dedup_key)
+         SELECT device_id, id, 'interface_errors', 'warning', 'lama', 'iface:' || id || ':errors'
+         FROM interfaces WHERE if_index = 1",
+    )
+    .execute(&db)
+    .await?;
+
+    // Port 1 ramai: 1.000 dari 1 juta paket dibuang. Port 2 membuang 5%, dan 0,1% yang masuk rusak. Interface VLAN
+    // mengulang hitungan port 2.
+    count(1, 1_000, 0, 1_000_000);
+    count(2, 50_000, 1_000, 950_000);
+    count(VLAN, 50_000, 1_000, 950_000);
+    f.poll().await?;
+    let open = "SELECT i.if_index, a.rule_type, a.message FROM alerts a
+                JOIN interfaces i ON i.id = a.interface_id
+                WHERE a.status = 'open' ORDER BY i.if_index, a.rule_type";
+    let found: Vec<(i32, String, String)> = sqlx::query_as(open).fetch_all(&db).await?;
+    let rules: Vec<_> = found
+        .iter()
+        .map(|(i, rule, _)| (*i, rule.as_str()))
+        .collect();
+    assert_eq!(rules, [(2, "interface_discards"), (2, "interface_errors")]);
+    assert!(found[0].2.contains("port 2: 5,00% paket keluar dibuang ("));
+    assert!(found[1].2.contains("port 2: 0,11% paket masuk rusak ("));
+
+    count(2, 50_000, 1_000, 1_950_000);
+    f.poll().await?;
+    let found: Vec<(i32, String, String)> = sqlx::query_as(open).fetch_all(&db).await?;
+    assert!(found.is_empty(), "{found:?}");
+    Ok(())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn outage_raises_one_alert_and_recovery_resolves_it(db: PgPool) -> AnyResult<()> {
     let mib = Mib::switch();
     let running = agent(&mib, 0)?;
@@ -584,6 +638,51 @@ async fn retention_covers_every_growing_table(db: PgPool) -> AnyResult<()> {
     Ok(())
 }
 
+/// Sesi VPN yang tersambung ulang meninggalkan baris lama. Yang tidak ada penggantinya masih berarti putus.
+#[sqlx::test(migrations = "../../migrations")]
+async fn retention_removes_replaced_interfaces(db: PgPool) -> AnyResult<()> {
+    sqlx::raw_sql(
+        "INSERT INTO devices (name, hostname_or_ip, snmp_version)
+         VALUES ('router', 'a', 'v2c'), ('switch', 'b', 'v2c');
+         INSERT INTO interfaces (device_id, if_index, if_name, oper_status, last_seen_at)
+         SELECT d.id, v.n, v.label, v.status, now() - make_interval(days => v.age)
+         FROM devices d, (VALUES
+             (1, '<l2tp-a>', 6, 90), (2, '<l2tp-a>', 6, 40), (3, '<l2tp-a>', 6, 20), (4, '<l2tp-a>', 1, 0),
+             (5, '<l2tp-hilang>', 6, 90),
+             (6, 'jalur', 6, 90), (7, 'jalur', 1, 0),
+             (8, 'diatur', 6, 90), (9, 'diatur', 1, 0)) v (n, label, status, age)
+         WHERE d.name = 'router';
+         INSERT INTO interfaces (device_id, if_index, if_name, oper_status)
+         SELECT id, 1, '<l2tp-a>', 1 FROM devices WHERE name = 'switch';
+         INSERT INTO network_links (name, a_device_id, a_interface_id, b_device_id, b_interface_id)
+         SELECT 'x', a.device_id, a.id, b.device_id, b.id
+         FROM interfaces a, interfaces b WHERE a.if_index = 6 AND b.if_name = '<l2tp-a>'
+           AND b.device_id <> a.device_id;
+         INSERT INTO controlled_ports (interface_id) SELECT id FROM interfaces WHERE if_index = 8;
+         INSERT INTO alerts (device_id, interface_id, rule_type, severity, status, message, dedup_key,
+                             resolved_at)
+         SELECT device_id, id, 'interface_down', 'critical', 'resolved', 'x', 'x', now()
+         FROM interfaces WHERE if_index = 2",
+    )
+    .execute(&db)
+    .await?;
+    assert_eq!(retention::prune(&db, 30).await?, 2);
+    assert_eq!(retention::prune(&db, 30).await?, 0);
+    let kept: Vec<i32> = sqlx::query_scalar(
+        "SELECT if_index FROM interfaces i JOIN devices d ON d.id = i.device_id
+         WHERE d.name = 'router' ORDER BY 1",
+    )
+    .fetch_all(&db)
+    .await?;
+    assert_eq!(kept, [3, 4, 5, 6, 7, 8, 9]);
+    // Riwayat gangguannya tetap ada untuk laporan.
+    let alerts: i64 = sqlx::query_scalar("SELECT count(*) FROM alerts")
+        .fetch_one(&db)
+        .await?;
+    assert_eq!(alerts, 1);
+    Ok(())
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn total_traffic_counts_only_fresh_samples(db: PgPool) -> AnyResult<()> {
     // Belum ada sampel: tidak diketahui, jadi tidak dicatat sebagai nol.
@@ -694,9 +793,11 @@ async fn stores_cpu_memory_and_temperature(db: PgPool) -> AnyResult<()> {
     Ok(())
 }
 
-/// Nilai dari MGS3520-28FX sungguhan: port 1 berisi SFP, port 2 kosong.
+/// Isi tabel MGS3520-28FX sungguhan. Tiap nilai SFP dijawab lambat, sehingga seluruh tabelnya tidak selesai dibaca
+/// dalam satu interval.
 #[sqlx::test(migrations = "../../migrations")]
-async fn reads_cpu_memory_and_sfp_of_a_zyxel_switch(db: PgPool) -> AnyResult<()> {
+async fn reads_cpu_memory_and_sfp_of_a_slow_zyxel_switch(db: PgPool) -> AnyResult<()> {
+    const PORTS: std::ops::RangeInclusive<u32> = 1..=28;
     let mib = Mib::switch();
     mib.set(
         &[1, 2, 0],
@@ -708,38 +809,96 @@ async fn reads_cpu_memory_and_sfp_of_a_zyxel_switch(db: PgPool) -> AnyResult<()>
             Value::Integer(value),
         );
     }
-    let sfp = |column, port, value| {
-        mib.put(&[4, 1, 890, 1, 2, 2, 1, 17, 1, 1, column, port], value);
-    };
-    for (column, value) in [(1, 1), (5, 1310), (11, 17)] {
-        sfp(column, 1, Value::Integer(value));
-        sfp(column, 2, Value::Integer(if column == 1 { 2 } else { 0 }));
+    // Data lain di antara tabel interface dan SFP. Tanpa ini, GETBULK yang melewati ujung tabel interface ikut
+    // membaca SFP, yang tidak terjadi di switch sungguhan.
+    for n in 1..=50 {
+        mib.put(&[4, 1, 890, 1, 2, 1, 9, n, 0], Value::Integer(0));
     }
-    for (column, value) in [
-        (8, "OEM"),
-        (9, "SN1"),
-        (12, "3.2612"),
-        (13, "31.116"),
-        (16, "-6.80"),
-        (19, "-2.00"),
-    ] {
-        sfp(column, 1, Value::OctetString(value.into()));
-        sfp(column, 2, Value::OctetString("SFPNotExist".into()));
+    let table = [4, 1, 890, 1, 2, 2, 1, 17, 1, 1];
+    // (serial, panjang gelombang, suhu, volt, mA, RX, TX)
+    let no_ddm = "SFPNotSupportedDDM";
+    for port in PORTS {
+        let (serial, wave, heat, values) = match port {
+            5 => ("SN5", 1310, 32, ["3.3273", "15.478", "-32.00", "-3.20"]),
+            25 => ("SN25", 1310, 17, ["3.2612", "31.116", "-6.80", "-2.00"]),
+            10 | 19 | 21..=24 => ("SN", 0, 0, [no_ddm; 4]),
+            _ => ("SFPNotExist", 0, 0, ["SFPNotExist"; 4]),
+        };
+        mib.set(
+            &[2, 2, 1, 2, port],
+            Value::OctetString(format!("e0/0/{port}").into()),
+        );
+        let numbers = [
+            (1, port as i32),
+            (2, 0),
+            (4, 0),
+            (5, wave),
+            (6, 0),
+            (7, 0),
+            (11, heat),
+        ];
+        for (column, value) in numbers {
+            mib.put(
+                &[&table[..], &[column, port]].concat(),
+                Value::Integer(value),
+            );
+        }
+        let [volt, bias, rx, tx] = values;
+        let texts = [
+            (3, serial),
+            (8, serial),
+            (9, serial),
+            (10, serial),
+            (12, volt),
+            (13, bias),
+            (14, volt),
+            (15, volt),
+            (16, rx),
+            (17, volt),
+            (18, volt),
+            (19, tx),
+            (20, volt),
+        ];
+        for (column, value) in texts {
+            mib.put(
+                &[&table[..], &[column, port]].concat(),
+                Value::OctetString(value.into()),
+            );
+        }
     }
+    mib.slow_down(&table, Duration::from_millis(40));
     let agent = agent(&mib, 0)?;
     let mut f = Fixture::new(&db, agent.port).await?;
+    f.poller.policy.timeout = Duration::from_secs(3);
+    sqlx::query("UPDATE devices SET poll_interval_sec = 10")
+        .execute(&db)
+        .await?;
     f.poll().await?;
     let ((cpu, memory, temperature), _) = health(&db).await?;
     assert_eq!((cpu, temperature), (Some(6.0), None));
     assert!(memory.is_some_and(|m| (m - 38.09).abs() < 0.01));
-    // Port kosong tidak ikut tersimpan, jadi hanya ada satu baris.
-    let stored: (i64, Option<f32>, Option<f32>, Option<f32>, i32) = sqlx::query_as(
-        "SELECT count(*) OVER (), o.rx_power_dbm, o.tx_power_dbm, o.temperature_c, i.if_index
-         FROM interface_optics o JOIN interfaces i ON i.id = o.interface_id WHERE o.is_supported",
+    type Row = (i32, Option<f32>, Option<f32>, Option<f32>);
+    let stored: Vec<Row> = sqlx::query_as(
+        "SELECT i.if_index, o.rx_power_dbm, o.tx_power_dbm, o.temperature_c
+         FROM interface_optics o JOIN interfaces i ON i.id = o.interface_id
+         WHERE o.is_supported ORDER BY 1",
     )
-    .fetch_one(&db)
+    .fetch_all(&db)
     .await?;
-    assert_eq!(stored, (1, Some(-6.8), Some(-2.0), Some(17.0), 1));
+    let expected = [
+        (5, Some(-32.0), Some(-3.2), Some(32.0)),
+        (25, Some(-6.8), Some(-2.0), Some(17.0)),
+    ];
+    assert_eq!(stored, expected);
+    // SFP tembaga tetap dikenali sebagai modul, walau tidak mengukur redaman. Port kosong tidak disimpan.
+    let copper: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM interface_optics WHERE sfp_serial = 'SN'")
+            .fetch_one(&db)
+            .await?;
+    let all: i64 = sqlx::query_scalar("SELECT count(*) FROM interface_optics")
+        .fetch_one(&db)
+        .await?;
+    assert_eq!((copper, all), (6, 8));
     Ok(())
 }
 

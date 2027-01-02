@@ -6,10 +6,13 @@ use std::time::Duration;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::rate::Loss;
+
 pub const DEVICE_DOWN: &str = "device_down";
 pub const INTERFACE_DOWN: &str = "interface_down";
 pub const HIGH_UTILIZATION: &str = "high_utilization";
 pub const INTERFACE_ERRORS: &str = "interface_errors";
+pub const INTERFACE_DISCARDS: &str = "interface_discards";
 pub const HIGH_CPU: &str = "high_cpu";
 pub const HIGH_MEMORY: &str = "high_memory";
 pub const HIGH_TEMPERATURE: &str = "high_temperature";
@@ -18,6 +21,8 @@ pub const ONU_DROP: &str = "onu_drop";
 /// Alert baru selesai setelah nilainya turun di bawah 90% ambang, supaya tidak bolak-balik.
 const CLEAR_RATIO: f64 = 0.9;
 const DEFAULT_FAILURES: i32 = 3;
+/// Di port yang sepi, beberapa paket saja sudah menjadi persentase besar.
+const MIN_LOSSES_PER_MINUTE: f64 = 60.0;
 /// CPU dinilai dari rata-ratanya, supaya lonjakan sesaat, mis. saat backup atau speedtest, tidak dikabarkan.
 const CPU_WINDOW: Duration = Duration::from_secs(300);
 /// OLT tidak selalu mencatat semua ONU putus pada saat yang sama.
@@ -94,6 +99,35 @@ pub fn level(value: Option<f64>, threshold: Option<f64>) -> Verdict {
         (Some(v), Some(t)) if v >= t * CLEAR_RATIO => Verdict::Keep,
         _ => Verdict::Clear,
     }
+}
+
+/// Paket rusak atau dibuang di satu arah, terhadap batas dalam persen. Bila perangkat tidak menghitung paketnya,
+/// hanya jumlahnya yang dinilai.
+pub fn loss(loss: Option<Loss>, limit: Option<f64>) -> Verdict {
+    let Some(loss) = loss else {
+        return level(None, limit);
+    };
+    let count = level(Some(loss.per_minute), limit.map(|_| MIN_LOSSES_PER_MINUTE));
+    let share = loss
+        .percent
+        .map_or(Verdict::Raise, |percent| level(Some(percent), limit));
+    match (count, share) {
+        (Verdict::Clear, _) | (_, Verdict::Clear) => Verdict::Clear,
+        (Verdict::Raise, Verdict::Raise) => Verdict::Raise,
+        _ => Verdict::Keep,
+    }
+}
+
+/// `VLAN-IF28`, `Vlan28`, atau `Vlanif28`: hitungannya hanya mengulang port fisik yang dilewatinya. Port yang diberi
+/// nama lain di belakangnya, mis. `vlan28-uplink`, bukan termasuk ini.
+pub fn is_vlan_interface(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let Some(rest) = name.strip_prefix("vlan") else {
+        return false;
+    };
+    let rest = rest.trim_start_matches(['-', ' ']);
+    let number = rest.strip_prefix("if").unwrap_or(rest).trim_start();
+    !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// ONU yang putus di satu PON.
@@ -209,6 +243,40 @@ mod tests {
         assert_eq!(at(Some(71.0)), Verdict::Clear);
         assert_eq!(at(None), Verdict::Keep);
         assert_eq!(level(Some(99.0), None), Verdict::Clear);
+    }
+
+    #[test]
+    fn losses_need_both_a_share_and_a_count() {
+        let judge = |per_minute, percent| {
+            loss(
+                Some(Loss {
+                    per_minute,
+                    percent,
+                }),
+                Some(1.0),
+            )
+        };
+        // Port ramai: banyak paket, tetapi bagiannya kecil.
+        assert_eq!(judge(1149.0, Some(0.06)), Verdict::Clear);
+        assert_eq!(judge(5000.0, Some(2.5)), Verdict::Raise);
+        assert_eq!(judge(5000.0, Some(0.95)), Verdict::Keep);
+        // Port sepi: bagiannya besar, tetapi hanya beberapa paket.
+        assert_eq!(judge(3.0, Some(40.0)), Verdict::Clear);
+        // Perangkat yang tidak menghitung paketnya.
+        assert_eq!(judge(100.0, None), Verdict::Raise);
+        assert_eq!(judge(10.0, None), Verdict::Clear);
+        assert_eq!(loss(None, Some(1.0)), Verdict::Keep);
+        assert_eq!(loss(None, None), Verdict::Clear);
+    }
+
+    #[test]
+    fn vlan_interfaces_are_known_by_their_whole_name() {
+        for name in ["VLAN-IF1", "VLAN-IF28", "Vlan28", "Vlanif300", "vlan 28"] {
+            assert!(is_vlan_interface(name), "{name}");
+        }
+        for name in ["vlan28/MNT", "vlan28-uplink", "vlan", "e0/0/1", "sfp1"] {
+            assert!(!is_vlan_interface(name), "{name}");
+        }
     }
 
     #[test]

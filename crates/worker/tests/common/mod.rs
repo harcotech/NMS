@@ -21,11 +21,16 @@ use uuid::Uuid;
 
 pub type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
 
+/// Awalan OID yang dijawab lambat, dan lamanya per nilai.
+type Slow = (Vec<u32>, Duration);
+
 #[derive(Clone, Default)]
 pub struct Mib(
     Arc<Mutex<BTreeMap<Vec<u32>, Value>>>,
     /// Tabel interface hanya dijawab lewat GETNEXT dan GETBULK, seperti sebagian OLT.
     pub Arc<AtomicBool>,
+    /// Tabel yang dijawab lambat.
+    Arc<Mutex<Option<Slow>>>,
 );
 
 impl Mib {
@@ -77,6 +82,19 @@ impl Mib {
             });
     }
 
+    /// Perangkat yang mengambil tiap nilai di tabel ini dari modulnya, seperti SFP di sebagian switch.
+    pub fn slow_down(&self, suffix: &[u32], per_value: Duration) {
+        let root = [&[1, 3, 6, 1], suffix].concat();
+        *self.2.lock().unwrap_or_else(PoisonError::into_inner) = Some((root, per_value));
+    }
+
+    fn delay(&self, oid: &[u32]) -> Duration {
+        let slow = self.2.lock().unwrap_or_else(PoisonError::into_inner);
+        slow.as_ref()
+            .filter(|(root, _)| oid.starts_with(root))
+            .map_or(Duration::ZERO, |(_, delay)| *delay)
+    }
+
     /// OID di bawah 1.3.6.1.
     pub fn put(&self, suffix: &[u32], value: Value) {
         let key = [&[1, 3, 6, 1], suffix].concat();
@@ -84,6 +102,13 @@ impl Mib {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key, value);
+    }
+}
+
+/// `sleep` tetap menunggu satu detak jam walau lamanya nol, sehingga semua jawaban ikut lambat.
+async fn wait(delay: Duration) {
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
     }
 }
 
@@ -101,7 +126,11 @@ impl MibHandler for Mib {
             .filter(|_| !walk_only)
             .cloned()
             .map_or(GetResult::NoSuchObject, GetResult::Value);
-        Box::pin(async { Ok(found) })
+        let delay = self.delay(oid.as_ref());
+        Box::pin(async move {
+            wait(delay).await;
+            Ok(found)
+        })
     }
 
     fn get_next<'a>(
@@ -120,11 +149,17 @@ impl MibHandler for Mib {
             ))
             .next()
             .map(|(k, v)| (Oid::from(k.as_slice()), v.clone()))
-            .filter(|(o, _)| o.starts_with(prefix) && before.is_none_or(|b| o < b))
-            .map_or(GetNextResult::EndOfMibView, |(o, v)| {
-                GetNextResult::Value(VarBind::new(o, v))
-            });
-        Box::pin(async { Ok(found) })
+            .filter(|(o, _)| o.starts_with(prefix) && before.is_none_or(|b| o < b));
+        let delay = found
+            .as_ref()
+            .map_or(Duration::ZERO, |(o, _)| self.delay(o.as_ref()));
+        let found = found.map_or(GetNextResult::EndOfMibView, |(o, v)| {
+            GetNextResult::Value(VarBind::new(o, v))
+        });
+        Box::pin(async move {
+            wait(delay).await;
+            Ok(found)
+        })
     }
 }
 

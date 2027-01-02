@@ -61,14 +61,11 @@ pub(super) fn vendor(sys_object_id: Option<&str>) -> Option<&str> {
     rest.split('.').next()
 }
 
-/// Dicoba berurutan sampai ada tabel yang berisi.
-fn adapters(sys_object_id: Option<&str>) -> Vec<Box<dyn OpticsAdapter>> {
+fn adapter(sys_object_id: Option<&str>) -> Box<dyn OpticsAdapter> {
     match vendor(sys_object_id) {
-        Some("14988") => vec![Box::new(MikroTik)],
-        Some("9") => vec![Box::new(EntitySensor { cisco: true })],
-        // Tabel ini hanya ada di sebagian seri Zyxel.
-        Some("890") => vec![Box::new(Zyxel), Box::new(EntitySensor { cisco: false })],
-        _ => vec![Box::new(EntitySensor { cisco: false })],
+        Some("14988") => Box::new(MikroTik),
+        Some("9") => Box::new(EntitySensor { cisco: true }),
+        _ => Box::new(EntitySensor { cisco: false }),
     }
 }
 
@@ -79,18 +76,16 @@ impl Session {
         sys_object_id: Option<&str>,
         ports: &[InterfaceSample],
     ) -> Result<Sensors, SnmpError> {
-        for adapter in adapters(sys_object_id) {
-            if let Some(columns) = self.columns(adapter.columns()).await? {
-                return Ok(adapter.read(&columns, ports));
-            }
+        // Tabel ini hanya ada di sebagian seri Zyxel.
+        if vendor(sys_object_id) == Some("890")
+            && let Some(cells) = self.zyxel(ports).await?
+        {
+            let optics = zyxel(&cells, ports);
+            return Ok(Sensors { optics, heat: None });
         }
-        Ok(Sensors::default())
-    }
-
-    /// `None` bila kolom pertama kosong.
-    async fn columns(&self, roots: Vec<Oid>) -> Result<Option<Vec<Column>>, SnmpError> {
+        let adapter = adapter(sys_object_id);
         let mut columns = Vec::new();
-        for root in roots {
+        for root in adapter.columns() {
             let rows = self
                 .client
                 .bulk_walk_default(root.clone())?
@@ -105,11 +100,61 @@ impl Session {
                 .collect();
             // Kolom pertama menentukan ada tidaknya sensor; sisanya bisa sangat besar.
             if columns.is_empty() && column.is_empty() {
-                return Ok(None);
+                return Ok(Sensors::default());
             }
             columns.push(column);
         }
-        Ok(Some(columns))
+        Ok(adapter.read(&columns, ports))
+    }
+
+    /// Switch ini mengambil tiap nilai langsung dari modulnya, sehingga membaca seluruh tabel melebihi waktu polling.
+    /// Karena itu tiap port ditanya sekali dulu, dan rinciannya hanya untuk port yang berisi modul. `None` bila
+    /// switch tidak punya tabelnya.
+    async fn zyxel(&self, ports: &[InterfaceSample]) -> Result<Option<Cells>, SnmpError> {
+        let every = ports.iter().map(|port| (VOLTAGE, port.index)).collect();
+        let mut cells = self.zyxel_cells(every).await?;
+        if cells.is_empty() {
+            return Ok(None);
+        }
+        let details = cells
+            .iter()
+            .flat_map(|((_, port), voltage)| {
+                let columns: &[u32] = match label(Some(voltage)).as_deref() {
+                    None | Some("SFPNotExist") => &[],
+                    Some("SFPNotSupportedDDM") => &[VENDOR, SERIAL],
+                    Some(_) => &[WAVELENGTH, VENDOR, SERIAL, TEMPERATURE, BIAS, RX, TX],
+                };
+                columns.iter().map(|column| (*column, *port))
+            })
+            .collect();
+        cells.extend(self.zyxel_cells(details).await?);
+        Ok(Some(cells))
+    }
+
+    async fn zyxel_cells(&self, wanted: Vec<(u32, i32)>) -> Result<Cells, SnmpError> {
+        /// Cukup sedikit supaya satu jawaban tidak melewati batas waktu permintaan SNMP.
+        const PER_REQUEST: usize = 8;
+        let table = oid!(1, 3, 6, 1, 4, 1, 890, 1, 2, 2, 1, 17, 1, 1);
+        let mut cells = Cells::new();
+        for chunk in wanted.chunks(PER_REQUEST) {
+            let oids: Vec<Oid> = chunk
+                .iter()
+                .map(|(column, port)| table.child(*column).child(port.unsigned_abs()))
+                .collect();
+            let response = self.client.get_many(&oids).await?;
+            for (cell, oid) in chunk.iter().zip(&oids) {
+                let found = response.varbinds.iter().find(|vb| vb.oid == *oid);
+                if let Some(vb) = found.filter(|vb| {
+                    !matches!(
+                        vb.value,
+                        Value::NoSuchObject | Value::NoSuchInstance | Value::EndOfMibView
+                    )
+                }) {
+                    cells.insert(*cell, vb.value.clone());
+                }
+            }
+        }
+        Ok(cells)
     }
 }
 
@@ -187,68 +232,52 @@ impl OpticsAdapter for MikroTik {
     }
 }
 
-/// Tabel SFP Zyxel MGS3520. Nomor barisnya sama dengan `ifIndex`, dan nilai diagnostiknya berupa teks dalam
-/// satuan jadi: volt, mA, dan dBm.
-struct Zyxel;
+/// Nilai tabel SFP Zyxel MGS3520 menurut kolom dan `ifIndex`.
+type Cells = BTreeMap<(u32, i32), Value>;
 
-impl OpticsAdapter for Zyxel {
-    fn columns(&self) -> Vec<Oid> {
-        let table = oid!(1, 3, 6, 1, 4, 1, 890, 1, 2, 2, 1, 17, 1, 1);
-        [1, 5, 8, 9, 11, 12, 13, 16, 19]
-            .iter()
-            .map(|c| table.child(*c))
-            .collect()
-    }
+const WAVELENGTH: u32 = 5;
+const VENDOR: u32 = 8;
+const SERIAL: u32 = 9;
+const TEMPERATURE: u32 = 11;
+const VOLTAGE: u32 = 12;
+const BIAS: u32 = 13;
+const RX: u32 = 16;
+const TX: u32 = 19;
 
-    fn read(&self, columns: &[Column], ports: &[InterfaceSample]) -> Sensors {
-        let [
-            numbers,
-            wave,
-            vendor,
-            serial,
-            temperature,
-            voltage,
-            bias,
-            rx,
-            tx,
-        ] = columns
-        else {
-            return Sensors::default();
-        };
-        let optics = numbers
-            .keys()
-            .filter_map(|row| {
-                let index = i32::try_from(*row.first()?).ok()?;
-                let port = ports.iter().find(|p| p.index == index)?;
-                // Port kosong berisi "SFPNotExist", dan modul tanpa diagnostik "SFPNotSupportedDDM".
-                let text = |column: &Column| {
-                    label(column.get(row)).filter(|text| !text.starts_with("SFPNot"))
-                };
-                let reading = |column| {
-                    text(column)?
-                        .parse::<f32>()
-                        .ok()
-                        .filter(|value| value.is_finite())
-                };
-                let voltage_v = reading(voltage).filter(|v| *v > 0.0);
-                let live = |value: Option<f32>| value.filter(|_| voltage_v.is_some());
-                Some(Optics {
-                    if_index: port.index,
-                    vendor: text(vendor),
-                    part_number: None,
-                    serial: text(serial),
-                    wavelength_nm: number(wave.get(row)).map(|w| w as f32).filter(|w| *w > 0.0),
-                    temperature_c: live(number(temperature.get(row)).map(|t| t as f32)),
-                    voltage_v,
-                    tx_bias_ma: live(reading(bias)),
-                    tx_power_dbm: live(reading(tx)),
-                    rx_power_dbm: live(reading(rx)),
-                })
-            })
-            .filter(|o| o.is_supported() || o.vendor.is_some() || o.serial.is_some())
-            .collect();
-        Sensors { optics, heat: None }
-    }
+/// Nilai diagnostiknya berupa teks dalam satuan jadi: volt, mA, dan dBm.
+fn zyxel(cells: &Cells, ports: &[InterfaceSample]) -> Vec<Optics> {
+    ports
+        .iter()
+        .filter_map(|port| {
+            let cell = |column| cells.get(&(column, port.index));
+            // Port kosong berisi "SFPNotExist", dan modul tanpa diagnostik "SFPNotSupportedDDM".
+            let text = |column| label(cell(column)).filter(|text| !text.starts_with("SFPNot"));
+            let reading = |column| {
+                text(column)?
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|value| value.is_finite())
+            };
+            let voltage_v = reading(VOLTAGE).filter(|v| *v > 0.0);
+            let live = |value: Option<f32>| value.filter(|_| voltage_v.is_some());
+            let found = Optics {
+                if_index: port.index,
+                vendor: text(VENDOR),
+                part_number: None,
+                serial: text(SERIAL),
+                wavelength_nm: number(cell(WAVELENGTH))
+                    .map(|w| w as f32)
+                    .filter(|w| *w > 0.0),
+                temperature_c: live(number(cell(TEMPERATURE)).map(|t| t as f32)),
+                voltage_v,
+                tx_bias_ma: live(reading(BIAS)),
+                tx_power_dbm: live(reading(TX)),
+                rx_power_dbm: live(reading(RX)),
+            };
+            (found.is_supported() || found.vendor.is_some() || found.serial.is_some())
+                .then_some(found)
+        })
+        .collect()
 }
 
 /// `ENTITY-SENSOR-MIB`, dan versi Cisco yang menambah satuan dBm.
@@ -496,18 +525,24 @@ mod tests {
             ])
         };
         let no_ddm = "SFPNotSupportedDDM";
-        let mut columns = [
-            ints(&[(1, 1), (5, 5), (10, 10), (25, 25)]),
-            ints(&[(1, 0), (5, 1310), (10, 0), (25, 1310)]),
-            texts("JOLink", "OEM", "OEM"),
-            texts("SN5", "SN25", "SN10"),
-            ints(&[(1, 0), (5, 32), (10, 0), (25, 17)]),
-            texts("3.3273", "3.2612", no_ddm),
-            texts("15.478", "31.116", no_ddm),
-            texts("-32.00", "-6.80", no_ddm),
-            texts("-3.20", "-2.00", no_ddm),
-        ];
-        let found = Zyxel.read(&columns, &ports).optics;
+        let mut columns = BTreeMap::from([
+            (WAVELENGTH, ints(&[(1, 0), (5, 1310), (10, 0), (25, 1310)])),
+            (VENDOR, texts("PABRIK", "OEM", "OEM")),
+            (SERIAL, texts("SN5", "SN25", "SN10")),
+            (TEMPERATURE, ints(&[(1, 0), (5, 32), (10, 0), (25, 17)])),
+            (VOLTAGE, texts("3.3273", "3.2612", no_ddm)),
+            (BIAS, texts("15.478", "31.116", no_ddm)),
+            (RX, texts("-32.00", "-6.80", no_ddm)),
+            (TX, texts("-3.20", "-2.00", no_ddm)),
+        ]);
+        let cells = |columns: &BTreeMap<u32, Column>| -> Cells {
+            let rows = columns.iter().flat_map(|(column, rows)| {
+                rows.iter()
+                    .map(|(row, value)| ((*column, row[0] as i32), value.clone()))
+            });
+            rows.collect()
+        };
+        let found = zyxel(&cells(&columns), &ports);
         assert_eq!(
             found.iter().map(|o| o.if_index).collect::<Vec<_>>(),
             [5, 10, 25]
@@ -525,8 +560,8 @@ mod tests {
         assert!(!found[1].is_supported());
         assert_eq!(found[1].temperature_c, None);
 
-        columns[7] = texts("nan", "--", no_ddm);
-        let found = Zyxel.read(&columns, &ports).optics;
+        columns.insert(RX, texts("nan", "--", no_ddm));
+        let found = zyxel(&cells(&columns), &ports);
         assert_eq!((found[0].rx_power_dbm, found[2].rx_power_dbm), (None, None));
     }
 

@@ -326,8 +326,9 @@ async fn optics_snapshot_and_trend(db: PgPool) -> TestResult {
 
     sqlx::raw_sql(
         "INSERT INTO interface_optics (interface_id, sfp_vendor, rx_power_dbm, tx_power_dbm,
-                                       rx_warn_low_dbm, rx_crit_low_dbm, is_supported)
-         SELECT id, 'ACME', -21.5, -2.25, -20, -25, true FROM interfaces WHERE if_index = 1;
+                                       temperature_c, rx_warn_low_dbm, rx_crit_low_dbm,
+                                       is_supported)
+         SELECT id, 'ACME', -21.5, -2.25, 41.5, -20, -25, true FROM interfaces WHERE if_index = 1;
          INSERT INTO interface_optics_metrics (interface_id, collected_at, rx_power_dbm)
          SELECT id, date_trunc('minute', now()) - make_interval(secs => 30 * n), -20 - n % 2
          FROM interfaces, generate_series(1, 4) n WHERE if_index = 1",
@@ -338,7 +339,8 @@ async fn optics_snapshot_and_trend(db: PgPool) -> TestResult {
     let snapshot = &reply.json["snapshot"];
     assert_eq!(snapshot["status"], "warning");
     assert_eq!(snapshot["rx_power_dbm"], -21.5);
-    assert!(snapshot["temperature_c"].is_null());
+    assert_eq!(snapshot["temperature_c"], 41.5);
+    assert!(snapshot["voltage_v"].is_null());
     let trend = points(&reply.json);
     assert_eq!(trend.len(), 2);
     assert_eq!(trend[0]["rx_power_dbm"], -20.5);
@@ -349,6 +351,7 @@ async fn optics_snapshot_and_trend(db: PgPool) -> TestResult {
     let optics = &reply.json["items"][0]["optics"];
     assert_eq!(optics["optical_status"], "warning");
     assert_eq!(optics["rx_power_dbm"], -21.5);
+    assert_eq!(optics["temperature_c"], 41.5);
     assert!(reply.json["items"][1]["optics"]["optical_status"].is_null());
 
     let missing = format!("/interfaces/{}/optics", Uuid::nil());

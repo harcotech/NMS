@@ -13,6 +13,19 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.10.9',
+    date: '2 Jan 2027',
+    title: 'Redaman Zyxel terbaca, dan alert paket rusak lebih tepat',
+    features: [
+      'Redaman dan suhu SFP Zyxel MGS3520 sekarang benar-benar terbaca. Sebelumnya switch itu terlalu lambat menjawab, sehingga hasilnya dibuang.',
+      'Suhu modul SFP tampil di tabel Interface, di sebelah redamannya.',
+      'Paket rusak (error) dan paket dibuang (discard) sekarang dua alert terpisah, lengkap dengan arahnya: masuk atau keluar.',
+      'Keduanya dinilai dari persentase paket di port itu, bukan jumlahnya. Port yang ramai tidak lagi memicu alert hanya karena angkanya besar.',
+      'Interface VLAN seperti VLAN-IF28 tidak lagi ikut dinilai, karena hitungannya mengulang port fisiknya.',
+      'Router dengan banyak klien VPN atau PPP tidak lagi makin lambat dibuka: sesi lama yang sudah digantikan dihapus otomatis setelah masa simpan data (bawaan 30 hari).',
+    ],
+  },
+  {
     version: 'v1.10.8',
     date: '2 Jan 2027',
     title: 'Log mudah dibaca, dan Zyxel MGS3520 terbaca lengkap',

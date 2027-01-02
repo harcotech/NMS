@@ -1,7 +1,8 @@
-//! Hapus metrik mentah yang lebih tua dari masa retensi.
+//! Hapus metrik mentah dan baris interface pengganti yang lebih tua dari masa retensi.
 
 use std::time::Duration;
 
+use nms_shared::superseded;
 use sqlx::PgPool;
 use tokio::time::{MissedTickBehavior, interval};
 
@@ -39,6 +40,16 @@ pub async fn prune(db: &PgPool, days: u16) -> Result<u64, sqlx::Error> {
                            WHERE later.link_id = e.link_id AND (later.at, later.id) > (e.at, e.id)
                              AND later.at < now() - make_interval(days => $1))
              LIMIT $2)",
+        // Tanpa ini, router dengan banyak klien VPN atau PPP bertambah satu baris tiap kali ada yang tersambung ulang,
+        // dan tiap polling membaca semuanya. Port yang pernah diatur pengguna disimpan bersama riwayatnya.
+        concat!(
+            "DELETE FROM interfaces WHERE id IN (SELECT i.id FROM interfaces i
+                 WHERE i.last_seen_at < now() - make_interval(days => $1) AND ",
+            superseded!(),
+            " AND NOT EXISTS (SELECT FROM controlled_ports p WHERE p.interface_id = i.id)
+              AND NOT EXISTS (SELECT FROM port_cuts c WHERE c.interface_id = i.id)
+             LIMIT $2)"
+        ),
         // ONU yang sudah lama tidak dicantumkan OLT-nya, mis. pelanggan yang berhenti.
         "DELETE FROM onus WHERE (device_id, pon, number) IN (SELECT device_id, pon, number FROM onus
              WHERE NOT is_online AND seen_at < now() - make_interval(days => $1) LIMIT $2)",

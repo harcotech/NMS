@@ -29,6 +29,7 @@ import {
 import { api, type Device, type InterfaceList, type SnmpTestResult } from '@/lib/api'
 import { usePermissions } from '@/lib/auth'
 import { ago, bps, dbm, number, stamp, uptime } from '@/lib/format'
+import { celsius } from '@/lib/health'
 import { type TimeControl, useTimeRange } from '@/lib/time-range'
 
 const LIMIT = 50
@@ -266,11 +267,14 @@ function Interfaces({ device, time }: { device: Device; time: TimeControl }) {
                         <TableHead className="text-right">RX</TableHead>
                         <TableHead className="text-right">TX</TableHead>
                         <TableHead>Redaman RX</TableHead>
+                        <TableHead className="text-right">Suhu SFP</TableHead>
                         <TableHead className="text-right" title={COUNTER}>
-                          Error (total)
+                          Error
+                          <span className="block text-xs font-normal text-muted-foreground">total</span>
                         </TableHead>
                         <TableHead className="text-right" title={COUNTER}>
-                          Discard (total)
+                          Discard
+                          <span className="block text-xs font-normal text-muted-foreground">total</span>
                         </TableHead>
                         <TableHead>Pantau</TableHead>
                       </TableRow>
@@ -329,6 +333,7 @@ function Interfaces({ device, time }: { device: Device; time: TimeControl }) {
                                 '-'
                               )}
                             </TableCell>
+                            <TableCell className="text-right">{celsius(iface.optics.temperature_c)}</TableCell>
                             <TableCell className="text-right">
                               {sum(latest.rx_errors, latest.tx_errors)}
                             </TableCell>

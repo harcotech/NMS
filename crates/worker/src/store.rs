@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::onus;
 use crate::outbox;
 use crate::poll::{DeviceState, Reading, Target};
-use crate::rate::{self, Previous, Rates};
+use crate::rate::{self, Loss, Previous, Rates};
 use crate::rules::{self, Rules, Verdict};
 
 pub(crate) struct NewAlert {
@@ -519,6 +519,50 @@ fn place(target: &Target, sample: &InterfaceSample) -> String {
     }
 }
 
+/// Putusan untuk kedua arah, dan pesan untuk arah yang lebih parah. Tiap arah berisi counter yang dilaporkan perangkat
+/// dan lajunya; arah yang tidak dilaporkan dilewati, supaya alert dari arah lain tetap bisa selesai.
+fn judge_loss(
+    place: &str,
+    what: &str,
+    received: (Option<u32>, Option<Loss>),
+    sent: (Option<u32>, Option<Loss>),
+    limit: Option<f64>,
+) -> (Verdict, String) {
+    let sides = [("masuk", received), ("keluar", sent)];
+    let verdicts = sides.map(|(_, (count, loss))| match count {
+        Some(_) => rules::loss(loss, limit),
+        None => Verdict::Clear,
+    });
+    let verdict = if verdicts.contains(&Verdict::Raise) {
+        Verdict::Raise
+    } else if verdicts.contains(&Verdict::Keep) {
+        Verdict::Keep
+    } else {
+        Verdict::Clear
+    };
+    let worst = sides
+        .into_iter()
+        .zip(verdicts)
+        .filter(|(_, verdict)| *verdict == Verdict::Raise)
+        .filter_map(|((side, (_, loss)), _)| Some((side, loss?)))
+        .max_by(|(_, a), (_, b)| {
+            a.percent
+                .unwrap_or_default()
+                .total_cmp(&b.percent.unwrap_or_default())
+        });
+    let message = worst.map_or_else(String::new, |(side, loss)| {
+        let count = loss.per_minute;
+        match loss.percent {
+            Some(percent) => {
+                let percent = format!("{percent:.2}").replace('.', ",");
+                format!("{place}: {percent}% paket {side} {what} ({count:.0} per menit)")
+            }
+            None => format!("{place}: {count:.0} paket {side} {what} per menit"),
+        }
+    });
+    (verdict, message)
+}
+
 /// Semua aturan interface yang aktif beserta putusannya.
 fn evaluate(
     target: &Target,
@@ -558,11 +602,24 @@ fn evaluate(
         let message = format!("{place} terpakai {:.0}%", percent.unwrap_or_default());
         (rules::level(percent, threshold), message)
     });
-    let errors = rates.errors_per_minute;
-    check(rules::INTERFACE_ERRORS, "errors", &|threshold| {
-        let count = errors.unwrap_or_default();
-        let message = format!("{place}: {count:.0} error dan discard per menit");
-        (rules::level(errors, threshold), message)
+    let names = [&sample.name, &sample.descr];
+    if names
+        .into_iter()
+        .flatten()
+        .any(|name| rules::is_vlan_interface(name))
+    {
+        return found;
+    }
+    // Kuncinya berbeda dari versi lama, supaya alert yang masih memakai hitungan lama selesai sendiri.
+    check(rules::INTERFACE_ERRORS, "damaged", &|limit| {
+        let received = (sample.rx_errors, rates.rx_errors);
+        let sent = (sample.tx_errors, rates.tx_errors);
+        judge_loss(&place, "rusak", received, sent, limit)
+    });
+    check(rules::INTERFACE_DISCARDS, "discarded", &|limit| {
+        let received = (sample.rx_discards, rates.rx_discards);
+        let sent = (sample.tx_discards, rates.tx_discards);
+        judge_loss(&place, "dibuang", received, sent, limit)
     });
     found
 }
@@ -582,20 +639,20 @@ async fn upsert(
                                  speed_bps, admin_status, oper_status, last_seen_at,
                                  status_read_at, is_monitored, session_name, appeared_at)
          SELECT $1, i, name, descr, alias, mac::macaddr, speed, admin, oper, $2, read_at,
-                coalesce((SELECT old.is_monitored FROM interfaces old
-                          WHERE old.device_id = $1 AND NOT old.if_index = ANY($3)
-                            AND coalesce(old.session_name, old.if_name, old.if_descr)
-                                = coalesce(name, descr)
-                          ORDER BY old.last_seen_at DESC NULLS LAST, old.if_index DESC LIMIT 1),
-                         true),
-                (SELECT old.session_name FROM interfaces old
-                 WHERE old.device_id = $1 AND old.session_name IS NOT NULL
-                   AND coalesce(old.if_name, old.if_descr) = coalesce(name, descr)
-                 ORDER BY old.last_seen_at DESC NULLS LAST, old.if_index DESC LIMIT 1),
-                $2
+                coalesce(old.is_monitored, true), session.session_name, $2
          FROM unnest($3::int[], $4::text[], $5::text[], $6::text[], $7::text[], $8::bigint[],
                      $9::smallint[], $10::smallint[], $11::timestamptz[])
               AS t (i, name, descr, alias, mac, speed, admin, oper, read_at)
+         -- Dibaca sekali untuk semua port: router dengan banyak sesi VPN bisa punya ribuan baris lama.
+         LEFT JOIN (SELECT DISTINCT ON (1) coalesce(session_name, if_name, if_descr) AS label,
+                           is_monitored
+                    FROM interfaces WHERE device_id = $1 AND NOT if_index = ANY($3)
+                    ORDER BY 1, last_seen_at DESC NULLS LAST, if_index DESC) old
+           ON old.label = coalesce(name, descr)
+         LEFT JOIN (SELECT DISTINCT ON (1) coalesce(if_name, if_descr) AS label, session_name
+                    FROM interfaces WHERE device_id = $1 AND session_name IS NOT NULL
+                    ORDER BY 1, last_seen_at DESC NULLS LAST, if_index DESC) session
+           ON session.label = coalesce(name, descr)
          ON CONFLICT (device_id, if_index) DO UPDATE SET
              if_name = excluded.if_name, if_descr = excluded.if_descr,
              if_alias = excluded.if_alias, mac_address = excluded.mac_address,
