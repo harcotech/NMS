@@ -195,21 +195,26 @@ diperiksa oleh router: MikroTik mengeceknya dengan Netwatch, lalu NMS membaca ha
    tujuan (bentuk perintahnya diuji di RouterOS 7.25.3):
 
    ```
-   /tool netwatch add name="TikTok" host=[:resolve www.tiktok.com] type=icmp interval=10s thr-avg=150ms thr-loss-percent=30
+   /tool netwatch add name="TikTok" host=[:resolve www.tiktok.com] type=tcp-conn port=443 interval=10s
    ```
 
 3. Sekitar 15 detik kemudian tujuannya muncul di daftar. Centang, lalu **Pantau**.
 
-- `thr-avg` dan `thr-loss-percent` adalah batas kapan MikroTik menyatakan down. Bawaannya 100 ms dan 85%, jadi tanpa
+- Perintah siap pakai memeriksa port 443, bukan ping. Di router yang internetnya putus lalu tersambung lagi, Netwatch jenis
+  `icmp` bisa tetap down padahal ping manualnya lancar. Menyalakannya ulang setelah jeda memulihkannya:
+  `/tool netwatch disable [find where type=icmp]; :delay 60s; /tool netwatch enable [find where type=icmp]`.
+- Ping tetap berguna bila angka loss dibutuhkan dan internetnya jarang putus. Ganti akhir perintahnya menjadi
+  `type=icmp interval=10s thr-avg=150ms thr-loss-percent=30`.
+- `thr-avg` dan `thr-loss-percent` adalah batas kapan MikroTik menyatakan ping down. Bawaannya 100 ms dan 85%, jadi tanpa
   `thr-loss-percent` loss 50% masih dianggap up.
 - Ping (`icmp`) mengirim 10 paket tiap kali, jadi kegagalannya langsung dikabarkan. Jenis lain hanya mencoba sekali, jadi NMS
   menunggu pemeriksaan berikutnya, paling lama sekitar 20 detik.
 - Jenis `icmp` dan `tcp-conn` hanya menerima alamat IP. `[:resolve ...]` menyimpan alamat saat perintah dijalankan; bila
   tujuannya pindah alamat, isi ulang `host`-nya:
   `/tool netwatch set [find where name="TikTok"] host=[:resolve www.tiktok.com]`.
-- Satu tujuan ping memakai sekitar 1 paket kecil per detik, kira-kira 260 MB per bulan bila internetnya berkuota. Beban CPU-nya
-  terlihat di baris `netwatch` dari `/tool profile duration=10s`. Hindari jenis `https-get`: ada laporan CPU naik terus
-  setelah beberapa hari.
+- Satu tujuan ping memakai sekitar 1 paket kecil per detik, kira-kira 260 MB per bulan bila internetnya berkuota; cek port lebih
+  sedikit. Beban CPU-nya terlihat di baris `netwatch` dari `/tool profile duration=10s`. Hindari jenis `https-get`: ada
+  laporan CPU naik terus setelah beberapa hari.
 - Pesan `[DOWN]` menyebut nama router dan berapa tujuan yang down saat itu. Semua down berarti upstream; hanya sebagian
   berarti jalur ke tujuan itu.
 - Selama router dalam mode maintenance, pesannya ditahan. Yang masih down setelah maintenance selesai baru dikabarkan.

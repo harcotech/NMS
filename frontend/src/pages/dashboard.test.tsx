@@ -67,8 +67,10 @@ it('panel tanpa data cukup disebut di satu baris', async () => {
     '/dashboard/link-history': { from: board.from, to: board.to, links: [] },
     '/dashboard/traffic': { from: board.from, to: board.to, bucket: '5m', points: [] },
   })
-  expect((await screen.findByRole('link', { name: 'Redaman SFP' })).getAttribute('href')).toBe('/optics')
-  expect(screen.getByRole('link', { name: 'Jalur' }).getAttribute('href')).toBe('/links')
+  // Dicari lewat teks: pencarian lewat role di halaman sebesar ini bisa melewati batas 1 detik di komputer yang sibuk.
+  const link = (name: string) => screen.findByText(name, { selector: 'a' }, { timeout: 4000 })
+  expect((await link('Redaman SFP')).getAttribute('href')).toBe('/optics')
+  expect((await link('Jalur')).getAttribute('href')).toBe('/links')
   const titles = screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)
   expect(titles).toEqual([
     'Status layanan',

@@ -11,21 +11,23 @@ import { Button } from '@/components/ui/button'
 import { api, errorMessage, fieldErrors, type NetwatchProbe, type NetwatchRouter } from '@/lib/api'
 import { probeTarget } from '@/lib/services'
 
-const PING = 'type=icmp interval=10s thr-avg=150ms thr-loss-percent=30'
-
 /**
- * Diuji di RouterOS 7.25.3. Ping dan port di sana hanya menerima alamat IP, jadi domainnya dicari dulu.
- * `https-get` sengaja tidak dipakai: ada laporan CPU router naik terus karenanya.
+ * Bukan ping: di router yang internetnya putus lalu tersambung lagi, Netwatch jenis `icmp` pernah tetap down sampai
+ * dinyalakan ulang, padahal ping manualnya lancar. Cek port membuat koneksi baru tiap kali.
+ * `https-get` juga tidak dipakai: ada laporan CPU router naik terus karenanya.
  */
+const PORT = 'type=tcp-conn port=443 interval=10s'
+
+/** Cek port di RouterOS 7.25.3 hanya menerima alamat IP, jadi domainnya dicari dulu. */
 const TARGETS: { name: string; former?: string; probe: string }[] = [
-  { name: 'TikTok', probe: `host=[:resolve www.tiktok.com] ${PING}` },
-  { name: 'YouTube', probe: `host=[:resolve www.youtube.com] ${PING}` },
-  { name: 'Instagram', probe: `host=[:resolve www.instagram.com] ${PING}` },
+  { name: 'TikTok', probe: `host=[:resolve www.tiktok.com] ${PORT}` },
+  { name: 'YouTube', probe: `host=[:resolve www.youtube.com] ${PORT}` },
+  { name: 'Instagram', probe: `host=[:resolve www.instagram.com] ${PORT}` },
   // Namanya dulu "Meta" di contoh perintah.
-  { name: 'Facebook', former: 'Meta', probe: `host=[:resolve facebook.com] ${PING}` },
-  { name: 'WhatsApp', probe: 'host=[:resolve web.whatsapp.com] type=tcp-conn port=443 interval=10s' },
-  { name: 'Google DNS', probe: `host=8.8.8.8 ${PING}` },
-  { name: 'Cloudflare DNS', probe: `host=1.1.1.1 ${PING}` },
+  { name: 'Facebook', former: 'Meta', probe: `host=[:resolve facebook.com] ${PORT}` },
+  { name: 'WhatsApp', probe: `host=[:resolve web.whatsapp.com] ${PORT}` },
+  { name: 'Google DNS', probe: `host=8.8.8.8 ${PORT}` },
+  { name: 'Cloudflare DNS', probe: `host=1.1.1.1 ${PORT}` },
   { name: 'Cari nama di DNS', probe: 'host=google.com type=dns dns-server=8.8.8.8 interval=10s' },
 ]
 

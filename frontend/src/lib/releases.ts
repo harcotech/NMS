@@ -13,6 +13,14 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.10.7',
+    date: '2 Jan 2027',
+    title: 'Pantauan MikroTik tidak tersangkut setelah internet putus',
+    features: [
+      'Perintah siap pakai di jendela "Dari MikroTik" sekarang memeriksa port 443, bukan ping, supaya statusnya pulih sendiri begitu internet kembali. Angka loss hanya ada pada tujuan yang memakai ping.',
+    ],
+  },
+  {
     version: 'v1.10.6',
     date: '2 Jan 2027',
     title: 'Redaman hanya menampilkan port SFP yang aktif',

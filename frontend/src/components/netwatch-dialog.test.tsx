@@ -40,7 +40,7 @@ it('hanya menawarkan tujuan yang belum ada di router', async () => {
   // "Meta" dari contoh lama adalah Facebook, jadi tidak ditawarkan dua kali.
   expect(offered()).toEqual(['TikTok', 'YouTube', 'Instagram'])
   expect(commands()[0]).toBe(
-    '/tool netwatch add name="TikTok" host=[:resolve www.tiktok.com] type=icmp interval=10s thr-avg=150ms thr-loss-percent=30',
+    '/tool netwatch add name="TikTok" host=[:resolve www.tiktok.com] type=tcp-conn port=443 interval=10s',
   )
 })
 
@@ -50,5 +50,7 @@ it('perintahnya mengikuti pilihan', async () => {
   await user.click(await screen.findByRole('button', { name: 'TikTok' }))
   expect(commands()).toHaveLength(7)
   expect(commands().join()).not.toContain('tiktok')
+  // Ping bisa tersangkut down setelah internet router putus.
+  expect(commands().join()).not.toContain('icmp')
   expect(screen.getByRole('button', { name: 'Salin perintah (7 tujuan)' })).toBeTruthy()
 })
