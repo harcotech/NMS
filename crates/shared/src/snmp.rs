@@ -1,5 +1,6 @@
 //! Satu-satunya pintu ke library SNMP. Kode lain tidak boleh memakai `async_snmp` langsung.
 
+pub mod addresses;
 pub mod health;
 pub mod netwatch;
 pub mod onu;

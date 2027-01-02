@@ -1,3 +1,4 @@
+mod addresses;
 mod alerts;
 pub mod auth;
 mod credentials;
@@ -103,6 +104,20 @@ pub fn router(state: AppState, cors: CorsLayer) -> Router {
         .route(
             "/pops/{id}",
             get(pops::get).patch(pops::update).delete(pops::delete),
+        )
+        .route(
+            "/ip-networks",
+            get(addresses::networks).post(addresses::create_network),
+        )
+        .route(
+            "/ip-networks/{id}",
+            patch(addresses::update_network).delete(addresses::delete_network),
+        )
+        .route("/ip-networks/{id}/addresses", get(addresses::list))
+        .route("/ip-addresses", post(addresses::create))
+        .route(
+            "/ip-addresses/{id}",
+            patch(addresses::update).delete(addresses::delete),
         )
         .route("/links", get(links::list).post(links::create))
         .route(

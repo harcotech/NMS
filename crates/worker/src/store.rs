@@ -13,11 +13,10 @@ use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::onus;
-use crate::outbox;
 use crate::poll::{DeviceState, Reading, Target};
 use crate::rate::{self, Loss, Previous, Rates};
 use crate::rules::{self, Rules, Verdict};
+use crate::{addresses, onus, outbox};
 
 pub(crate) struct NewAlert {
     pub interface_id: Option<Uuid>,
@@ -129,6 +128,9 @@ pub async fn save(
     let mut alerts_changed = device_alert(&mut tx, target, rules, &old_status, status).await?;
     if let Some(health) = &health {
         alerts_changed |= health_alerts(&mut tx, target, rules, health, started).await?;
+    }
+    if let Some(found) = reading.as_ref().and_then(|r| r.addresses.as_ref()) {
+        addresses::save(&mut tx, target.id, found, started).await?;
     }
     let mut previous = None;
     if let Some(Reading {

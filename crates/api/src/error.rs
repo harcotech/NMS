@@ -136,6 +136,14 @@ impl From<sqlx::Error> for ApiError {
             }
             Some("pops_name_key") => Self::Conflict("nama POP sudah dipakai"),
             Some("pops_code_key") => Self::Conflict("kode POP sudah dipakai"),
+            Some("ip_networks_no_overlap") => {
+                Self::Conflict("jaringan ini bertumpang tindih dengan yang sudah ada")
+            }
+            Some("ip_addresses_address_key") => Self::Conflict("alamat ini sudah dicatat"),
+            Some("ip_addresses_network_id_fkey") => {
+                Self::Conflict("jaringan masih berisi catatan; hapus dulu catatannya")
+            }
+            Some("ip_addresses_pop_id_fkey") => Self::field("pop_id", "POP tidak ditemukan"),
             Some("services_name_key") => Self::Conflict("nama layanan sudah dipakai"),
             Some("services_netwatch_key") => Self::Conflict("Netwatch ini sudah dipantau"),
             Some("notification_channels_name_key") => Self::Conflict("nama kanal sudah dipakai"),

@@ -6,6 +6,7 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+ipnet = "2"
 nms-shared = { workspace = true }
 # native-tls: Schannel di Windows, OpenSSL di Linux; rustls butuh compiler C di Windows.
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }

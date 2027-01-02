@@ -1608,6 +1608,7 @@ dependencies = [
  "async-snmp",
  "axum",
  "base64 0.22.1",
+ "ipnet",
  "nms-shared",
  "reqwest",
  "rustix",

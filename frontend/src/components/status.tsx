@@ -6,6 +6,7 @@ import {
   CircleX,
   Info,
   type LucideIcon,
+  NotebookPen,
   PowerOff,
   ShieldAlert,
   TriangleAlert,
@@ -18,7 +19,7 @@ import { Badge } from '@/components/ui/badge'
 import { stamp } from '@/lib/format'
 import { useNow } from '@/lib/now'
 import { certDays } from '@/lib/services'
-import type { Delivery, Device, NetworkLink, OpticalStatus, Service, Severity } from '@/lib/api'
+import type { Delivery, Device, IpAddress, NetworkLink, OpticalStatus, Service, Severity } from '@/lib/api'
 
 interface Look {
   icon: LucideIcon
@@ -32,6 +33,8 @@ export const BAD =
   'border-red-700/30 bg-red-50 text-red-800 dark:border-red-400/30 dark:bg-red-400/10 dark:text-red-300'
 export const WARN =
   'border-amber-700/30 bg-amber-50 text-amber-900 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-200'
+const NOTE =
+  'border-blue-700/30 bg-blue-50 text-blue-800 dark:border-blue-400/30 dark:bg-blue-400/10 dark:text-blue-300'
 export const PLAIN = 'border-border bg-muted text-foreground'
 
 /** Ikon dan teks selalu ada, jadi status tidak bergantung pada warna. */
@@ -55,6 +58,13 @@ export function DeviceBadge({ device }: { device: Pick<Device, 'status' | 'enabl
     return <StatusBadge icon={CircleMinus} label="Nonaktif" className={PLAIN} />
   }
   return <StatusBadge {...DEVICE[device.status]} />
+}
+
+export function AddressBadge({ item }: { item: Pick<IpAddress, 'state' | 'device_enabled'> }) {
+  if (item.state === 'unrecorded') return <StatusBadge icon={CircleHelp} label="Belum dicatat" className={WARN} />
+  if (item.state === 'recorded') return <StatusBadge icon={NotebookPen} label="Dicatat" className={NOTE} />
+  if (!item.device_enabled) return <StatusBadge icon={CircleMinus} label="Pemantauan nonaktif" className={PLAIN} />
+  return <StatusBadge icon={CircleCheck} label="Dipantau" className={GOOD} />
 }
 
 export function ServiceBadge({ service }: { service: Pick<Service, 'status' | 'enabled' | 'last_error'> }) {

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import http from 'node:http'
 
-const { BASE, HTTP_PORT, ADMIN_PASSWORD } = process.env
+const { BASE, HTTP_PORT, ADMIN_PASSWORD, SWITCH_IP } = process.env
 const api = `${BASE}/api/v1`
 let token = ''
 
@@ -125,6 +125,8 @@ await step('WebSocket lewat Nginx', async () => {
 })
 
 await step('polling simulator lewat SNMPv3 dan event langsung', async () => {
+  const network = { cidr: SWITCH_IP.replace(/\d+$/, '0/24'), name: 'Jaringan uji' }
+  assert.equal((await call('POST', '/ip-networks', network)).status, 201)
   const reply = await call('POST', '/devices', {
     name: 'Simulator',
     hostname_or_ip: 'snmpd',
@@ -177,6 +179,19 @@ await step('CPU dan RAM terbaca, dan batasnya memicu alert', async () => {
   await until('alert RAM selesai', 30, async () => !(await active()))
   // net-snmp baru melaporkan CPU sekitar satu menit setelah menyala.
   await until('CPU terbaca', 90, async () => (await simulator()).health.cpu_percent !== null)
+})
+
+await step('alamat perangkat dan tetangganya dibaca dari net-snmp', async () => {
+  const [{ id }] = (await call('GET', '/ip-networks')).body
+  const addresses = await until('alamat terbaca', 40, async () => {
+    const { body } = await call('GET', `/ip-networks/${id}/addresses`)
+    return body.length > 1 && body
+  })
+  // Perangkatnya didaftarkan dengan nama host, jadi alamatnya hanya bisa diketahui dari perangkatnya sendiri.
+  const own = addresses.find((a) => a.address === SWITCH_IP)
+  assert.deepEqual([own?.state, own?.name], ['monitored', 'Simulator'], JSON.stringify(addresses))
+  const seen = addresses.find((a) => a.state === 'unrecorded')
+  assert.match(seen?.mac ?? '', /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/, JSON.stringify(addresses))
 })
 
 await step('perangkat biasa tidak dianggap OLT', async () => {

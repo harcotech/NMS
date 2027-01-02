@@ -4,6 +4,7 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 
 use nms_shared::crypto::SecretCipher;
+use nms_shared::snmp::addresses::Addresses;
 use nms_shared::snmp::health::{Health, Heat};
 use nms_shared::snmp::onu::Onu;
 use nms_shared::snmp::optics::Optics;
@@ -17,7 +18,7 @@ use uuid::Uuid;
 
 use crate::rate::Previous;
 use crate::rules::Rules;
-use crate::store;
+use crate::{addresses, store};
 
 /// Batas keras agar satu perangkat tidak menahan slot polling selamanya. Untuk interval pendek, batasnya
 /// mengikuti interval; lihat `Target::share`.
@@ -26,6 +27,8 @@ const INTERFACES_DEADLINE: Duration = Duration::from_secs(60);
 /// Redaman berubah pelan, dan tabel sensornya bisa besar.
 const OPTICS_EVERY: Duration = Duration::from_secs(300);
 const OPTICS_SLACK: Duration = Duration::from_secs(30);
+const ADDRESSES_EVERY: Duration = Duration::from_secs(300);
+const ADDRESSES_DEADLINE: Duration = Duration::from_secs(15);
 const ONUS_DEADLINE: Duration = Duration::from_secs(15);
 const HEALTH_DEADLINE: Duration = Duration::from_secs(10);
 /// Perangkat yang tidak menjawab tabel CPU dan RAM tidak ditanya di setiap polling, supaya jatah waktunya tidak habis.
@@ -106,6 +109,7 @@ pub struct DeviceState {
     /// Dari tabel sensor yang sama dengan redaman, jadi umurnya paling lama `OPTICS_EVERY`.
     heat: Option<Heat>,
     health_retry: Option<Instant>,
+    addresses_due: Option<Instant>,
 }
 
 pub struct Reading {
@@ -122,6 +126,8 @@ pub struct Reading {
     pub optics: Option<Vec<Optics>>,
     /// `None`: gagal dibaca.
     pub health: Option<Health>,
+    /// `None`: belum waktunya dibaca, tidak ada yang didokumentasikan, atau gagal.
+    pub addresses: Option<Addresses>,
 }
 
 impl Poller {
@@ -210,6 +216,7 @@ impl Poller {
                 .ok();
             state.health_retry = health.is_none().then(|| at + HEALTH_RETRY);
         }
+        let mut addresses = None;
         let mut optics = None;
         if let Some(ports) = &interfaces
             // Tanpa kelonggaran, selisih sepersekian detik menundanya satu interval penuh.
@@ -225,6 +232,18 @@ impl Poller {
             if let Ok(sensors) = bounded(target.id, "data SFP", limit, work).await {
                 state.heat = sensors.heat;
                 optics = Some(sensors.optics);
+            }
+        // Tidak di polling yang sama dengan redaman, yang bisa menghabiskan jatah waktunya.
+        } else if state
+            .addresses_due
+            .is_none_or(|due| due <= at + OPTICS_SLACK.min(target.interval() / 2))
+        {
+            state.addresses_due = Some(at + ADDRESSES_EVERY);
+            let networks = addresses::networks(&self.db).await?;
+            if !networks.is_empty() {
+                let limit = ADDRESSES_DEADLINE.min(left(95));
+                let work = session.addresses(&networks);
+                addresses = bounded(target.id, "alamat IP", limit, work).await.ok();
             }
         }
         if let Some(health) = &mut health
@@ -242,6 +261,7 @@ impl Poller {
             status_at,
             optics,
             health,
+            addresses,
         }))
     }
 }

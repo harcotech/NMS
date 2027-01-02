@@ -39,6 +39,12 @@ permintaan dibatasi 64 KiB. Tipe lengkap tiap objek ada di `frontend/src/lib/api
 | `POST /pops` | admin | `{name, code?, location?, notes?}` |
 | `GET /pops/{id}` | semua | |
 | `PATCH, DELETE /pops/{id}` | admin | hapus ditolak (409) bila masih ada perangkat |
+| `GET /ip-networks` | operator | semua jaringan yang didokumentasikan. Lihat Alamat IP |
+| `POST /ip-networks` | admin | `{cidr, name, notes?}`, /24 sampai /30; 409 bila bertumpang tindih |
+| `PATCH, DELETE /ip-networks/{id}` | admin | `{name?, notes?}`; hapus ditolak (409) bila masih ada catatan |
+| `GET /ip-networks/{id}/addresses` | operator | alamat yang terpakai saja |
+| `POST /ip-addresses` | admin | `{address, name, kind?, pop_id?, notes?}`; perangkat yang dipantau hanya `{address, notes}` |
+| `PATCH, DELETE /ip-addresses/{id}` | admin | alamatnya sendiri tidak bisa diganti |
 | `GET /links` | semua | `status`, `device_id`, `pop_id`, `limit`, `offset` |
 | `POST /links` | admin | `{name, a_interface_id, b_interface_id, notify_mode?, enabled?}` |
 | `GET /links/{id}` | semua | |
@@ -152,6 +158,23 @@ pemeriksaan tidak dikirim.
   ada cahaya). `suggestion` berisi peringatan 3 dB dan kritis 6 dB di bawahnya; kritisnya tidak pernah di bawah kemampuan terima
   SFP biasa (1G: -19, atau -17 untuk 850 nm; 10G: -14, atau -9,5). Bila `null`, sebabnya di `unsuggested`: `few_readings`
   (kurang dari 12 pembacaan) atau `near_minimum` (peringatannya sendiri sudah di bawah kemampuan itu).
+
+## Alamat IP
+
+`GET /ip-networks/{id}/addresses` mengembalikan alamat yang terpakai, berurutan; yang tidak tercantum berarti kosong:
+
+```json
+[{"address": "192.0.2.10", "state": "recorded", "record_id": "...", "device_id": null, "device_enabled": null,
+  "name": "CCTV gudang", "kind": "CCTV", "pop_id": null, "pop_name": null, "notes": null,
+  "mac": "02:00:00:00:00:10", "seen_at": "2027-01-02T03:00:00Z"}]
+```
+
+- `monitored`: milik perangkat di menu Perangkat, baik alamat yang dipakai NMS maupun alamat lain yang dilaporkan
+  perangkatnya lewat SNMP (`ipAddrTable`). Nama, jenis, dan POP mengikuti perangkatnya; `notes` dari catatan.
+- `recorded`: catatan pengguna. `unrecorded`: belum ada catatannya, tetapi terlihat di tabel ARP perangkat yang
+  dipantau.
+- `mac` dan `seen_at` berasal dari tabel ARP (`ipNetToMediaTable`), dibaca tiap 5 menit dan disimpan 7 hari. Hanya
+  interface yang alamatnya ada di jaringan terdokumentasi yang dibaca, dan hanya selebar jaringan itu.
 
 ## Jalur dan maintenance
 

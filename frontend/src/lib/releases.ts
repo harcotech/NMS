@@ -13,6 +13,17 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.11.0',
+    date: '2 Jan 2027',
+    title: 'Dokumentasi alamat IP',
+    features: [
+      'Menu Alamat IP: peta tiap jaringan yang menunjukkan IP terpakai, kosong, dan yang belum dicatat.',
+      'Perangkat yang dipantau NMS terisi otomatis. Perangkat lain, misalnya CCTV dan access point, dicatat beserta jenis, lokasi, dan catatannya.',
+      'IP yang aktif di jaringan tetapi belum ada catatannya ditandai kuning, lengkap dengan alamat MAC-nya.',
+      'Jaringan dari menu VPN / Site langsung tersedia. Admin bisa mengubah, operator hanya melihat.',
+    ],
+  },
+  {
     version: 'v1.10.10',
     date: '2 Jan 2027',
     title: 'Keterangan port tampil di lebih banyak tempat',

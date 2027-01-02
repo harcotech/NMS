@@ -22,6 +22,7 @@ import { UsersPage } from '@/pages/users'
 // Jarang menjadi halaman pertama. Pustaka grafiknya dimuat terpisah lagi, di `series-card.tsx`.
 const OpticsPage = lazy(() => import('@/pages/optics').then((m) => ({ default: m.OpticsPage })))
 const VpnPage = lazy(() => import('@/pages/vpn').then((m) => ({ default: m.VpnPage })))
+const AddressesPage = lazy(() => import('@/pages/addresses').then((m) => ({ default: m.AddressesPage })))
 const TechnicianPage = lazy(() => import('@/pages/technician').then((m) => ({ default: m.TechnicianPage })))
 const UpdatePage = lazy(() => import('@/pages/update').then((m) => ({ default: m.UpdatePage })))
 const ServicesPage = lazy(() => import('@/pages/services').then((m) => ({ default: m.ServicesPage })))
@@ -82,6 +83,7 @@ function SignedIn() {
             <Route path="alerts" element={<AlertsPage />} />
             <Route path="reports" element={<ReportsPage />} />
             {operate && <Route path="notifications" element={<NotificationsPage />} />}
+            {operate && <Route path="addresses" element={<AddressesPage />} />}
             {admin && <Route path="pops" element={<PopsPage />} />}
             {admin && <Route path="vpn" element={<VpnPage />} />}
             {admin && <Route path="update" element={<UpdatePage />} />}

@@ -1,3 +1,4 @@
+mod addresses;
 pub mod checks;
 pub mod correlate;
 pub mod gateway;

@@ -173,6 +173,19 @@ API lokalnya tanpa cloud. Relay mematikan sirine sendiri setelah waktunya habis,
 - Bila relay tidak terjangkau, NMS mengulang sekitar 10 menit lalu menyerah. **Sirine tidak berbunyi bila internet kantor
   putus**, jadi jangan dipakai sebagai satu-satunya pemberitahuan.
 
+### Alamat IP
+
+Menu **Alamat IP** memetakan tiap jaringan: mana yang terpakai, kosong, dan belum dicatat. Jaringan di menu
+**VPN / Site** sampai /24 sudah terisi saat versi ini dipasang; lainnya ditambah admin, dari /24 sampai /30.
+
+- Perangkat di menu **Perangkat** terisi otomatis, termasuk router yang dipantau lewat alamat VPN-nya: NMS membaca semua
+  alamat miliknya lewat SNMP.
+- **Belum dicatat** (kuning) berasal dari tabel ARP perangkat yang dipantau, biasanya router yang menjadi gateway. Dibaca
+  tiap 5 menit, dan hilang bila 7 hari tidak terlihat. Tidak ada perintah atau aturan firewall baru di router.
+- **Kosong** berarti belum dicatat dan tidak terlihat aktif. Perangkat yang sedang mati juga tampak kosong, jadi catat
+  perangkatnya sebelum memakai petanya untuk memilih IP.
+- Jangan menulis password di catatan; operator bisa membacanya. Teknisi tidak melihat menu ini.
+
 ### Layanan (website, port, dan ping)
 
 Menu **Layanan** memeriksa website, port TCP, dan ping dari server NMS, lalu mengirim `[DOWN]` dan `[UP]` ke grup yang

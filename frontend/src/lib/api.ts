@@ -138,6 +138,34 @@ export interface Pop {
   updated_at: string
 }
 
+/** Jaringan yang didokumentasikan, /24 sampai /30. */
+export interface IpNetwork {
+  id: string
+  cidr: string
+  name: string
+  notes: string | null
+}
+
+/** `unrecorded`: hanya terlihat aktif di jaringan, belum ada catatannya. */
+export type AddressState = 'monitored' | 'recorded' | 'unrecorded'
+
+/** Alamat yang terpakai. Yang tidak tercantum berarti kosong. */
+export interface IpAddress {
+  address: string
+  state: AddressState
+  /** Juga bisa terisi untuk perangkat yang dipantau: di sanalah catatannya. */
+  record_id: string | null
+  device_id: string | null
+  device_enabled: boolean | null
+  name: string | null
+  kind: string | null
+  pop_id: string | null
+  pop_name: string | null
+  notes: string | null
+  mac: string | null
+  seen_at: string | null
+}
+
 /** Port yang boleh dimatikan dari NMS, dan kapan menyala lagi sendiri bila sedang dimatikan. */
 export interface PortControl {
   controllable: boolean

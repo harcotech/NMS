@@ -52,6 +52,9 @@ echo "LOLOS non-root; database dan API tidak membuka port"
 
 printf '%s\n' "$ADMIN_PASSWORD" | "${compose[@]}" exec -T api nms-api create-admin smoke smoke@example.com
 
+SWITCH_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$("${compose[@]}" ps -q snmpd)")"
+export SWITCH_IP
+
 : >"$work/out"
 NODE_EXTRA_CA_CERTS="$(native "$work/tls/fullchain.pem")" node deploy/smoke/smoke.mjs >"$work/out" 2>&1 &
 client=$!
