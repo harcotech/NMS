@@ -13,6 +13,14 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.10.10',
+    date: '2 Jan 2027',
+    title: 'Keterangan port tampil di lebih banyak tempat',
+    features: [
+      'Keterangan port yang ditulis di perangkat, misalnya "Arah POP A", sekarang tampil di panel Redaman SFP dashboard, halaman Jalur, judul grafik, dan dashboard teknisi.',
+    ],
+  },
+  {
     version: 'v1.10.9',
     date: '2 Jan 2027',
     title: 'Redaman Zyxel terbaca, dan alert paket rusak lebih tepat',

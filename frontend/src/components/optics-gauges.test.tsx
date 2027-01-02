@@ -15,12 +15,12 @@ const port = (
   status: OpticalStatus,
   rx: number | null,
   warn: number | null = -20,
-  { oper = 1, minutes = 1, active = true } = {},
+  { oper = 1, minutes = 1, active = true, alias = null as string | null } = {},
 ) => ({
   interface_id: name,
   if_index: 1,
   if_name: name,
-  if_alias: null,
+  if_alias: alias,
   oper_status: oper,
   is_active: active,
   device_id: 'd',
@@ -85,6 +85,13 @@ it('port yang tidak aktif disembunyikan, tetapi jumlahnya disebut', async () => 
   show(off('kosong 1'))
   expect(await screen.findByText('Semua 1 port SFP sedang tidak aktif')).toBeTruthy()
   expect(screen.queryByRole('listitem')).toBeNull()
+})
+
+it('menampilkan keterangan port dari perangkatnya', async () => {
+  show(port('sfp1', 'ok', -19, -20, { alias: 'Arah POP A' }), port('sfp2', 'ok', -5))
+  const cards = await screen.findAllByRole('listitem')
+  expect(within(cards[0]!).getByText('Arah POP A')).toBeTruthy()
+  expect(within(cards[1]!).getByRole('link').textContent).toBe('sw sfp2')
 })
 
 it('mendahulukan port aktif yang bermasalah, lalu yang paling dekat ke batasnya', async () => {

@@ -28,7 +28,7 @@ import {
 } from '@/components/ui/table'
 import { api, type Device, type InterfaceList, type SnmpTestResult } from '@/lib/api'
 import { usePermissions } from '@/lib/auth'
-import { ago, bps, dbm, number, stamp, uptime } from '@/lib/format'
+import { ago, bps, dbm, number, portLabel, stamp, uptime } from '@/lib/format'
 import { celsius } from '@/lib/health'
 import { type TimeControl, useTimeRange } from '@/lib/time-range'
 
@@ -225,7 +225,7 @@ function Interfaces({ device, time }: { device: Device; time: TimeControl }) {
                 key={current.id}
                 interfaceId={current.id}
                 deviceId={device.id}
-                title={current.if_name ?? current.if_descr ?? `#${current.if_index}`}
+                title={portLabel(current)}
                 pollIntervalSec={device.poll_interval_sec}
                 time={time}
               />

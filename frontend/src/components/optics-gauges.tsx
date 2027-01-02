@@ -28,14 +28,15 @@ export function OpticsGauges() {
             const items = all.filter((port) => port.is_active)
             const note = inactiveNote(all)
             if (items.length === 0) return <Quiet icon={Zap}>{note}</Quiet>
+            const shown = closestToLimit(items).slice(0, SHOWN)
+            // Bila ada yang berketerangan, yang lain diberi baris kosong supaya meternya tetap sejajar.
+            const tagged = shown.some((port) => port.if_alias)
             return (
               <>
                 <ul className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-3">
-                  {closestToLimit(items)
-                    .slice(0, SHOWN)
-                    .map((port) => (
-                      <Gauge key={port.interface_id} port={port} />
-                    ))}
+                  {shown.map((port) => (
+                    <Gauge key={port.interface_id} port={port} tagged={tagged} />
+                  ))}
                 </ul>
                 <p className="mt-3 flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
                   <span>
@@ -66,7 +67,7 @@ const STROKE: Record<Zone['tone'], string> = {
 /** Celah antar-daerah, dalam dBm di skala meter. */
 const GAP = 0.25
 
-function Gauge({ port }: { port: OpticsPort }) {
+function Gauge({ port, tagged }: { port: OpticsPort; tagged: boolean }) {
   const { snapshot, device_id, device_name, if_name, if_index, if_alias } = port
   const rx = snapshot.rx_power_dbm
   const port_name = if_name ?? `#${if_index}`
@@ -86,6 +87,7 @@ function Gauge({ port }: { port: OpticsPort }) {
         {/* Nama port di baris sendiri, supaya tidak terpotong oleh nama perangkat yang panjang. */}
         <span className="block truncate text-xs text-muted-foreground">{device_name}</span>{' '}
         <span className="block truncate font-medium">{port_name}</span>
+        {tagged && <span className="block h-4 truncate text-xs text-muted-foreground">{if_alias}</span>}
       </Link>
       <svg viewBox="0 0 200 124" className="w-full max-w-36" role="img" aria-label={`RX ${name}: ${dbm(rx)}`}>
         {zones(snapshot).map(({ tone, from, to }) => {

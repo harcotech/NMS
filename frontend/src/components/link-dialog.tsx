@@ -5,6 +5,7 @@ import { SelectField, TextField, Toggle } from '@/components/fields'
 import { FormDialog } from '@/components/form-dialog'
 import { InlineError } from '@/components/states'
 import { api, type Device, fetchAll, fieldErrors, type Interface, type NetworkLink } from '@/lib/api'
+import { portLabel } from '@/lib/format'
 
 const MODES = [
   { value: 'any_side_down', label: 'Begitu salah satu sisi down' },
@@ -102,7 +103,7 @@ function SideFields({
           disabled={!ports.data}
           options={(ports.data ?? []).map((p) => ({
             value: p.id,
-            label: [p.if_name ?? p.if_descr ?? `#${p.if_index}`, p.if_alias].filter(Boolean).join(' - '),
+            label: portLabel(p),
           }))}
           onChange={(port) => onChange({ ...value, port })}
         />

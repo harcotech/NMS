@@ -1,6 +1,6 @@
 import { SeriesCard } from '@/components/series-card'
 import type { Interface, InterfacePoint, Series } from '@/lib/api'
-import { bps, number } from '@/lib/format'
+import { bps, number, portLabel } from '@/lib/format'
 import { TRAFFIC_LOOK } from '@/lib/series-option'
 import type { TimeControl } from '@/lib/time-range'
 
@@ -17,7 +17,7 @@ export function TrafficChart({
 }) {
   return (
     <SeriesCard<InterfacePoint, Series<InterfacePoint>>
-      title={`Trafik ${iface.if_name ?? iface.if_descr ?? `#${iface.if_index}`}`}
+      title={`Trafik ${portLabel(iface)}`}
       url={`/interfaces/${iface.id}/metrics`}
       queryKey={['device', iface.device_id, 'traffic', iface.id]}
       pollIntervalSec={pollIntervalSec}

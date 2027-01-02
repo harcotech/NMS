@@ -2,6 +2,7 @@ import { Link } from 'react-router'
 
 import { LinkBadge } from '@/components/status'
 import type { LinkSide } from '@/lib/api'
+import { portLabel } from '@/lib/format'
 
 export function LinkSideView({ side }: { side: LinkSide }) {
   return (
@@ -11,7 +12,7 @@ export function LinkSideView({ side }: { side: LinkSide }) {
         <Link to={`/devices/${side.device_id}`} className="hover:underline">
           {side.device_name}
         </Link>{' '}
-        {side.if_name ?? `#${side.if_index}`}
+        {portLabel(side)}
       </p>
       <LinkBadge admin={null} oper={side.oper_status} offUntil={side.off_until} />
     </div>

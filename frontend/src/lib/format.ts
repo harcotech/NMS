@@ -180,6 +180,16 @@ export function address(device: Pick<Device, 'hostname_or_ip' | 'snmp_port'>): s
   return host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`
 }
 
+/** Nama port beserta keterangan yang ditulis di perangkatnya, mis. `sfp1 - Arah POP A`. */
+export function portLabel(port: {
+  if_index: number
+  if_name: string | null
+  if_descr?: string | null
+  if_alias: string | null
+}): string {
+  return [port.if_name ?? port.if_descr ?? `#${port.if_index}`, port.if_alias].filter(Boolean).join(' - ')
+}
+
 export function dbm(value: number | null | undefined): string {
   return value == null ? NONE : `${number(value, 1)} dBm`
 }

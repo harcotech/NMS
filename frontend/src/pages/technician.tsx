@@ -21,7 +21,7 @@ import {
   type OpticsPort,
 } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
-import { ago, bps, dbm, duration, number, stamp } from '@/lib/format'
+import { ago, bps, dbm, duration, number, portLabel, stamp } from '@/lib/format'
 import { EDGE, worstFirst } from '@/lib/links'
 import { LIVE, useLive, useLiveUpdates } from '@/lib/live'
 import { useNow } from '@/lib/now'
@@ -196,7 +196,7 @@ function Side({ side, optics }: { side: LinkSide; optics: OpticsPort[] | undefin
     <div className="min-w-0 space-y-1">
       <p className="font-medium break-words">{side.pop_name ?? side.device_name}</p>
       <p className="text-xs break-words text-muted-foreground">
-        {side.device_name} {side.if_name ?? `#${side.if_index}`}
+        {side.device_name} {portLabel(side)}
       </p>
       <LinkBadge admin={null} oper={side.oper_status} offUntil={side.off_until} />
       {sfp && (
