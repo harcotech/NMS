@@ -43,6 +43,24 @@ it('mengelompokkan per tanggal di zona server dan memberi label tingkat', () => 
   expect(within(old!).getByText('system')).toBeTruthy()
   expect(within(old!).queryByText('critical')).toBeNull()
   expect(within(today!).getByText('Port down')).toBeTruthy()
+  expect(within(today!).getByText('Port sfp1 putus')).toBeTruthy()
+  expect(screen.queryByText(/Teks asli/)).toBeNull()
   expect(within(today!).getByText('Tanpa tingkat')).toBeTruthy()
   expect(within(today!).getByText('192.0.2.1 (belum terdaftar)')).toBeTruthy()
+})
+
+it('menampilkan teks asli hanya untuk pesan yang diubah menjadi kalimat', () => {
+  render(
+    <MemoryRouter>
+      <LogList
+        original
+        logs={[
+          log('2026-12-31T16:59:59Z', 'interface,info sfp1 link down', { event: 'link_down' }),
+          log('2026-12-31T17:00:01Z', 'pesan biasa'),
+        ]}
+      />
+    </MemoryRouter>,
+  )
+  expect(screen.getAllByText(/Teks asli/).map((p) => p.textContent)).toEqual(['Teks asli: interface,info sfp1 link down'])
+  expect(screen.getByText('pesan biasa')).toBeTruthy()
 })

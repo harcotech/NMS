@@ -13,6 +13,17 @@ export interface Release {
  */
 export const RELEASES: Release[] = [
   {
+    version: 'v1.10.8',
+    date: '2 Jan 2027',
+    title: 'Log mudah dibaca, dan Zyxel MGS3520 terbaca lengkap',
+    features: [
+      'Halaman Log menuliskan kejadian yang dikenali sebagai kalimat biasa, misalnya "Port sfp1 putus" atau "admin masuk lewat Winbox". Tulisan asli perangkat tetap bisa dilihat lewat tombol "Teks asli".',
+      'Log Zyxel MGS3520 terbaca rapi. Kata sandi dan community yang diketik di switch itu disamarkan sebelum disimpan.',
+      'CPU, RAM, dan redaman SFP Zyxel MGS3520 sekarang terbaca, lengkap dengan grafik dan alertnya.',
+      'Kecepatan port sekarang terbaca di switch yang mengirimnya sebagai teks, misalnya Zyxel MGS3520, sehingga alert pemakaian di atas 80% ikut bekerja di sana.',
+    ],
+  },
+  {
     version: 'v1.10.7',
     date: '2 Jan 2027',
     title: 'Pantauan MikroTik tidak tersangkut setelah internet putus',

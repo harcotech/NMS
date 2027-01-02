@@ -1,4 +1,5 @@
-//! CPU, RAM, dan suhu perangkat. MikroTik dan Cisco punya tabel sendiri; selain itu dipakai HOST-RESOURCES-MIB.
+//! CPU, RAM, dan suhu perangkat. MikroTik, Cisco, dan Zyxel seri MGS punya tabel sendiri; selain itu dipakai
+//! HOST-RESOURCES-MIB.
 //! Suhu perangkat lain ikut terbaca bersama sensor SFP, di `optics`.
 //!
 //! Nilai yang tidak dilaporkan perangkat selalu `None`, tidak pernah nol.
@@ -55,6 +56,20 @@ impl Session {
             let pools = self.rows(oid!(1, 3, 6, 1, 4, 1, 9, 9, 48, 1, 1, 1)).await?;
             let sensors = self.rows(oid!(1, 3, 6, 1, 4, 1, 9, 9, 13, 1, 3, 1)).await?;
             return Ok(cisco(&cpu, &pools, &sensors));
+        }
+        if vendor == Some("890") {
+            let system = oid!(1, 3, 6, 1, 4, 1, 890, 1, 2, 1, 1, 2);
+            let wanted = [11, 12, 13].map(|column| system.child(column).child(0));
+            let response = self.client.get_many(&wanted).await?;
+            let [idle, total, free] = wanted.map(|oid| {
+                let found = response.varbinds.iter().find(|vb| vb.oid == oid);
+                number(found.map(|vb| &vb.value))
+            });
+            let health = zyxel(idle, total, free);
+            // Seri Zyxel lain tidak punya nilai ini.
+            if health != Health::default() {
+                return Ok(health);
+            }
         }
         let processors = self.rows(oid!(1, 3, 6, 1, 2, 1, 25, 3, 3, 1)).await?;
         let storage = self.rows(oid!(1, 3, 6, 1, 2, 1, 25, 2, 3, 1)).await?;
@@ -156,6 +171,20 @@ pub(super) fn is_module(sensor: &str) -> bool {
         .any(|word| name.contains(word))
 }
 
+/// Zyxel MGS3520: CPU yang menganggur dalam persen, lalu RAM total dan RAM kosong dalam MB.
+fn zyxel(idle: Option<f64>, total: Option<f64>, free: Option<f64>) -> Health {
+    Health {
+        cpu_percent: idle
+            .filter(|idle| (0.0..=100.0).contains(idle))
+            .map(|idle| percent(100.0 - idle)),
+        memory_percent: total
+            .zip(free)
+            .filter(|(total, free)| (0.0..=*total).contains(free))
+            .and_then(|(total, free)| used(total - free, total)),
+        temperature: None,
+    }
+}
+
 /// CISCO-PROCESS-MIB, CISCO-MEMORY-POOL-MIB, dan CISCO-ENVMON-MIB.
 fn cisco(cpu: &Rows, pools: &Rows, sensors: &Rows) -> Health {
     // Pool 1 adalah memori prosesor. IOS XE dan NX-OS melaporkannya di tabel CPU.
@@ -255,6 +284,24 @@ mod tests {
             })
         );
         assert_eq!(gauge_heat(&Rows::new()), None);
+    }
+
+    #[test]
+    fn zyxel_reports_what_is_idle() {
+        let health = zyxel(Some(94.0), Some(512.0), Some(317.0));
+        assert_eq!(health.cpu_percent, Some(6.0));
+        assert!(
+            health
+                .memory_percent
+                .is_some_and(|m| (m - 38.09).abs() < 0.01)
+        );
+        assert_eq!(zyxel(None, None, None), Health::default());
+        // Nilai yang tidak masuk akal tidak berubah menjadi 0%.
+        assert_eq!(
+            zyxel(Some(300.0), Some(100.0), Some(317.0)),
+            Health::default()
+        );
+        assert_eq!(zyxel(None, Some(0.0), Some(0.0)), Health::default());
     }
 
     #[test]

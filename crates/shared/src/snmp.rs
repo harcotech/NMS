@@ -484,11 +484,15 @@ fn octets(high: Option<&Value>, low: Option<&Value>) -> Option<Counter> {
 
 /// `ifHighSpeed` dalam Mbps; `ifSpeed` mentok di u32::MAX untuk link di atas 4,29 Gbps.
 fn speed_bps(high: Option<&Value>, low: Option<&Value>) -> Option<i64> {
-    match (unsigned(high), unsigned(low)) {
-        (Some(mbps), _) if mbps > 0 => Some(i64::from(mbps) * 1_000_000),
-        (_, Some(bps)) if bps > 0 && bps < u32::MAX => Some(bps.into()),
-        _ => None,
+    if let Some(mbps) = unsigned(high).filter(|mbps| *mbps > 0) {
+        return Some(i64::from(mbps) * 1_000_000);
     }
+    let bps = match low? {
+        // Zyxel MGS3520 mengirim ifSpeed sebagai teks, sedangkan ifHighSpeed-nya selalu 0.
+        Value::OctetString(_) => text(low)?.trim().parse().ok()?,
+        _ => unsigned(low).filter(|bps| *bps < u32::MAX)?.into(),
+    };
+    (bps > 0).then_some(bps)
 }
 
 /// PostgreSQL menolak NUL dalam teks, dan beberapa perangkat mengirimnya sebagai penutup string.
@@ -564,5 +568,33 @@ mod tests {
             assert!(is_allowed_address(good.parse()?), "{good}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn reads_port_speed_sent_as_a_number_or_as_text() {
+        let text = |value: &str| Value::OctetString(value.to_owned().into());
+        let zero = Value::Gauge32(0);
+        let speed = |high: &Value, low: &Value| speed_bps(Some(high), Some(low));
+        let gigabit = Some(1_000_000_000);
+        assert_eq!(speed(&Value::Gauge32(1000), &zero), gigabit);
+        assert_eq!(speed(&zero, &Value::Gauge32(1_000_000_000)), gigabit);
+        // Jawaban Zyxel MGS3520-28FX. 10G tidak muat di Gauge32.
+        assert_eq!(speed(&zero, &text("1000000000")), gigabit);
+        assert_eq!(speed(&zero, &text("10000000000")), Some(10_000_000_000));
+        assert_eq!(
+            speed_bps(None, Some(&text("100000000\0"))),
+            Some(100_000_000)
+        );
+        for unknown in [
+            text("0"),
+            text("-1"),
+            text("auto"),
+            text(""),
+            Value::Gauge32(u32::MAX),
+            zero.clone(),
+        ] {
+            assert_eq!(speed(&zero, &unknown), None, "{unknown:?}");
+        }
+        assert_eq!(speed_bps(None, None), None);
     }
 }

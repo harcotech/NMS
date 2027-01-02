@@ -43,6 +43,7 @@ pub fn parse(raw: &[u8], zone: &AppTimezone, received_at: OffsetDateTime) -> Opt
     if message.severity.is_none() {
         message.severity = topic_severity(&message.text);
     }
+    hide_secrets(&mut message.text);
     // Karakter pengganti UTF-8 bisa membuat teks lebih panjang dari aslinya.
     truncate(&mut message.text, MAX_MESSAGE);
     for name in [&mut message.hostname, &mut message.app_name]
@@ -148,6 +149,11 @@ fn rfc3164<'a>(
         _ => text,
     };
     let start = start.trim_start_matches(['*', '.']);
+    if let Some((at, host, body)) = slash_time(start, zone, received_at) {
+        message.timestamp = at;
+        message.hostname = Some(host.to_owned());
+        return body;
+    }
     if let Some((stamp, rest)) = start.split_once(' ')
         && let Ok(at) = OffsetDateTime::parse(stamp, &Rfc3339)
     {
@@ -174,6 +180,62 @@ fn rfc3164<'a>(
         return body;
     }
     header(rest, message)
+}
+
+/// Zyxel MGS3520 dan QTECH: `2027/01/02 13:14:26: SW-01: %CMDLINE-6-COMMAND: (1) admin: exit`.
+fn slash_time<'a>(
+    text: &'a str,
+    zone: &AppTimezone,
+    near: OffsetDateTime,
+) -> Option<(Option<OffsetDateTime>, &'a str, &'a str)> {
+    let (stamp, rest) = text.split_once(": ")?;
+    let (host, body) = rest.split_once(": ")?;
+    if !body.starts_with('%') || host.contains(char::is_whitespace) {
+        return None;
+    }
+    let (date, clock) = stamp.split_once(' ')?;
+    let (year, date) = date.split_once('/')?;
+    let (month, day) = date.split_once('/')?;
+    let mut clock = clock.splitn(3, ':').map(|part| part.parse().ok());
+    let time = (clock.next()??, clock.next()??, clock.next()??);
+    let date = (month.parse().ok()?, day.parse().ok()?);
+    let at = zone.resolve(Some(year.parse().ok()?), date, time, near);
+    Some((at, host, body))
+}
+
+/// Switch itu mencatat setiap perintah apa adanya, termasuk kata sandi dan community yang diketik di dalamnya.
+/// Perintah boleh disingkat, misalnya `snmp-server comm`.
+fn hide_secrets(text: &mut String) {
+    const SECRETS: [&str; 7] = [
+        "community",
+        "password",
+        "secret",
+        "key",
+        "md5",
+        "sha",
+        "auth",
+    ];
+    let Some(start) = text
+        .starts_with("%CMDLINE-")
+        .then(|| text.find("-COMMAND: "))
+        .flatten()
+    else {
+        return;
+    };
+    let mut end = None;
+    let mut at = start;
+    for word in text[start..].split(' ') {
+        at += word.len() + 1;
+        let name = word.to_ascii_lowercase();
+        if name.len() >= 3 && SECRETS.iter().any(|secret| secret.starts_with(&name)) {
+            end = Some(at);
+            break;
+        }
+    }
+    if let Some(end) = end.filter(|end| *end < text.len()) {
+        text.truncate(end);
+        text.push_str("***");
+    }
 }
 
 /// `Mmm dd [yyyy] hh:mm:ss[.mmm]`. Tanggal yang mustahil tetap dikenali, tetapi waktunya kosong.
@@ -305,6 +367,22 @@ mod tests {
             "ether1 link down",
             true,
         );
+        // Zyxel MGS3520-28FX.
+        let command = "%CMDLINE-6-COMMAND: (1) admin: logging host 192.0.2.1 6";
+        check(
+            &format!("<190>0000000003: 2026/12/25 10:15:42: SW_01: {command}"),
+            (Some(6), Some("SW_01"), None),
+            command,
+            true,
+        );
+        // Bentuk yang mirip tetapi tidak lengkap tetap utuh.
+        for raw in [
+            "2026/12/25 10:15:42: SW 1: %A-6-B: x",
+            "2026/12/25 10:15: SW: %A-6-B: x",
+            "2026/12/25 10:15:42: SW: tanpa kode",
+        ] {
+            check(raw, (None, None, None), raw, false);
+        }
         // Bawaan RouterOS: tanpa prioritas maupun waktu; tingkatnya ada di topik.
         for (text, severity) in [
             ("interface,info ether1 link down", Some(6)),
@@ -327,6 +405,40 @@ mod tests {
             "interface,info ether1 link down",
             false,
         );
+    }
+
+    #[test]
+    fn secrets_typed_on_the_switch_are_not_stored() {
+        let logged = |command: &str| {
+            let text = read(&format!(
+                "<190>1: 2026/12/25 10:15:42: SW: %CMDLINE-6-COMMAND: (1) admin: {command}"
+            ))
+            .text;
+            text.rsplit_once("admin: ").map(|(_, c)| c.to_owned())
+        };
+        for (command, stored) in [
+            (
+                "snmp-server community rahasia ro permit",
+                "snmp-server community ***",
+            ),
+            ("snmp-server comm rahasia ro permit", "snmp-server comm ***"),
+            (
+                "username a privilege 15 password 0 rahasia",
+                "username a privilege 15 password ***",
+            ),
+            (
+                "snmp-server user a g v3 auth md5 rahasia",
+                "snmp-server user a g v3 auth ***",
+            ),
+            ("show snmp community", "show snmp community"),
+            ("sntp server 192.0.2.1", "sntp server 192.0.2.1"),
+            ("configure terminal", "configure terminal"),
+        ] {
+            assert_eq!(logged(command).as_deref(), Some(stored), "{command}");
+        }
+        // Pesan lain tidak diubah.
+        let other = "system,error login failure for user key from 192.0.2.1";
+        assert_eq!(read(other).text, other);
     }
 
     #[test]

@@ -694,6 +694,55 @@ async fn stores_cpu_memory_and_temperature(db: PgPool) -> AnyResult<()> {
     Ok(())
 }
 
+/// Nilai dari MGS3520-28FX sungguhan: port 1 berisi SFP, port 2 kosong.
+#[sqlx::test(migrations = "../../migrations")]
+async fn reads_cpu_memory_and_sfp_of_a_zyxel_switch(db: PgPool) -> AnyResult<()> {
+    let mib = Mib::switch();
+    mib.set(
+        &[1, 2, 0],
+        Value::ObjectIdentifier(oid!(1, 3, 6, 1, 4, 1, 890, 1, 5, 8, 83)),
+    );
+    for (column, value) in [(11, 94), (12, 512), (13, 317)] {
+        mib.put(
+            &[4, 1, 890, 1, 2, 1, 1, 2, column, 0],
+            Value::Integer(value),
+        );
+    }
+    let sfp = |column, port, value| {
+        mib.put(&[4, 1, 890, 1, 2, 2, 1, 17, 1, 1, column, port], value);
+    };
+    for (column, value) in [(1, 1), (5, 1310), (11, 17)] {
+        sfp(column, 1, Value::Integer(value));
+        sfp(column, 2, Value::Integer(if column == 1 { 2 } else { 0 }));
+    }
+    for (column, value) in [
+        (8, "OEM"),
+        (9, "SN1"),
+        (12, "3.2612"),
+        (13, "31.116"),
+        (16, "-6.80"),
+        (19, "-2.00"),
+    ] {
+        sfp(column, 1, Value::OctetString(value.into()));
+        sfp(column, 2, Value::OctetString("SFPNotExist".into()));
+    }
+    let agent = agent(&mib, 0)?;
+    let mut f = Fixture::new(&db, agent.port).await?;
+    f.poll().await?;
+    let ((cpu, memory, temperature), _) = health(&db).await?;
+    assert_eq!((cpu, temperature), (Some(6.0), None));
+    assert!(memory.is_some_and(|m| (m - 38.09).abs() < 0.01));
+    // Port kosong tidak ikut tersimpan, jadi hanya ada satu baris.
+    let stored: (i64, Option<f32>, Option<f32>, Option<f32>, i32) = sqlx::query_as(
+        "SELECT count(*) OVER (), o.rx_power_dbm, o.tx_power_dbm, o.temperature_c, i.if_index
+         FROM interface_optics o JOIN interfaces i ON i.id = o.interface_id WHERE o.is_supported",
+    )
+    .fetch_one(&db)
+    .await?;
+    assert_eq!(stored, (1, Some(-6.8), Some(-2.0), Some(17.0), 1));
+    Ok(())
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_switch_without_those_tables_reports_nothing(db: PgPool) -> AnyResult<()> {
     let agent = agent(&Mib::switch(), 0)?;

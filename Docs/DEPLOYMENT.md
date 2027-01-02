@@ -232,6 +232,8 @@ diperiksa oleh router: MikroTik mengeceknya dengan Netwatch, lalu NMS membaca ha
 - SFP dibaca tiap 5 menit. Batas redaman kosong sampai diatur. Setelah sekitar 1 jam, menu Redaman, tombol **Isi batas otomatis**,
   mengisinya dari RX normal tiap port; pastikan jalurnya sedang normal. Untuk satu port: tombol **Atur batas**.
   Pakai angka sensitivitas dari datasheet SFP.
+- Di Zyxel MGS3520, RX -32,0 dBm adalah nilai terendah: tidak ada cahaya, atau modul SFP-nya tidak bisa mengukur. Bila
+  portnya tetap tersambung, abaikan angka itu dan jangan isi batas redamannya.
 
 ### Disable dan Enable port dari NMS
 
@@ -257,8 +259,9 @@ Halaman perangkat, **Kontrol port**:
 
 ### CPU, RAM, dan suhu perangkat
 
-- Dibaca di setiap polling lewat SNMP yang sama, tanpa pengaturan tambahan di perangkat. MikroTik dan Cisco memakai tabelnya
-  sendiri; perangkat lain memakai HOST-RESOURCES-MIB dan ENTITY-SENSOR-MIB (suhunya dibaca tiap 5 menit).
+- Dibaca di setiap polling lewat SNMP yang sama, tanpa pengaturan tambahan di perangkat. MikroTik, Cisco, dan Zyxel MGS3520
+  memakai tabelnya sendiri; perangkat lain memakai HOST-RESOURCES-MIB dan ENTITY-SENSOR-MIB (suhunya dibaca tiap 5 menit).
+  Zyxel MGS3520 tidak melaporkan suhu perangkatnya.
 - Bagian yang tidak dilaporkan perangkat tidak tampil. Router virtual (CHR) dan sebagian RouterBOARD kecil tidak punya sensor
   suhu.
 - Batas bawaan: CPU dan RAM 90%, suhu 80 °C, semuanya kritis. Ubah atau kosongkan per perangkat di halaman perangkat, tombol

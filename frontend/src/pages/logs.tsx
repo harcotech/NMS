@@ -9,11 +9,14 @@ import { EmptyState, InlineError, QueryView } from '@/components/states'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import { api, type Device, type DeviceLog, fetchAll, type LogPage } from '@/lib/api'
 import { useDebounced } from '@/lib/debounce'
 import { LIVE, useLive, useLogTopic } from '@/lib/live'
 
 const LIMIT = 100
+const ORIGINAL_KEY = 'nms-log-original'
 /** Dianggap masih mengikuti log terbaru bila sejauh ini dari bawah. */
 const BOTTOM_PX = 40
 const SEVERITIES = [
@@ -36,6 +39,7 @@ export function LogsPage() {
   const [device, setDevice] = useState(ALL)
   const [severity, setSeverity] = useState(ALL)
   const [hours, setHours] = useState('24')
+  const [original, setOriginal] = useState(() => localStorage.getItem(ORIGINAL_KEY) !== null)
   const term = useDebounced(search.trim(), 500)
   const devices = useQuery({ queryKey: ['devices', 'all'], queryFn: () => fetchAll<Device>('/devices') })
   const choices = (devices.data ?? []).filter((d) => pop === ALL || d.pop_id === pop)
@@ -51,8 +55,8 @@ export function LogsPage() {
       <div className="flex flex-wrap items-center gap-2">
         <Input
           type="search"
-          aria-label="Cari isi log"
-          placeholder="Cari isi log"
+          aria-label="Cari teks asli log"
+          placeholder="Cari teks asli log"
           className="max-w-64 bg-background"
           maxLength={200}
           value={search}
@@ -77,18 +81,38 @@ export function LogsPage() {
         />
         <SelectField label="Tingkat" hideLabel value={severity} options={SEVERITIES} onChange={setSeverity} />
         <SelectField label="Waktu" hideLabel value={hours} options={RANGES} onChange={setHours} />
+        <div className="flex h-9 items-center gap-2">
+          <Switch
+            id="log-original"
+            checked={original}
+            onCheckedChange={(next) => {
+              setOriginal(next)
+              if (next) localStorage.setItem(ORIGINAL_KEY, '1')
+              else localStorage.removeItem(ORIGINAL_KEY)
+            }}
+          />
+          <Label htmlFor="log-original" className="font-normal">
+            Teks asli
+          </Label>
+        </div>
         {term !== '' && term.length < 3 && (
           <span className="text-xs text-muted-foreground">Ketik minimal 3 huruf untuk mencari.</span>
         )}
       </div>
       <InlineError error={devices.error} />
       {/* Filter baru memulai tampilan dari awal. */}
-      <Tail key={JSON.stringify([filter, hours])} filter={filter} hours={Number(hours)} />
+      <Tail
+        key={JSON.stringify([filter, hours])}
+        filter={filter}
+        hours={Number(hours)}
+        // Pencarian mencocokkan teks asli, jadi teks itu perlu terlihat.
+        original={original || term.length >= 3}
+      />
     </>
   )
 }
 
-function Tail({ filter, hours }: { filter: Record<string, string>; hours: number }) {
+function Tail({ filter, hours, original }: { filter: Record<string, string>; hours: number; original: boolean }) {
   const [live, setLive] = useState(true)
   const [older, setOlder] = useState<{ items: DeviceLog[]; next: string | null }>()
   const box = useRef<HTMLDivElement>(null)
@@ -129,7 +153,7 @@ function Tail({ filter, hours }: { filter: Record<string, string>; hours: number
     if (!el) return
     if (live) el.scrollTop = el.scrollHeight
     else if (older) el.scrollTop = el.scrollHeight - fromBottom.current
-  }, [live, older, query.data])
+  }, [live, older, query.data, original])
 
   const resume = () => {
     setOlder(undefined)
@@ -192,7 +216,7 @@ function Tail({ filter, hours }: { filter: Record<string, string>; hours: number
                 </div>
               )}
               <InlineError error={more.error} />
-              <LogList logs={rows} />
+              <LogList logs={rows} original={original} />
             </div>
           )
         }}

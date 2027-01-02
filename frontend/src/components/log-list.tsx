@@ -32,6 +32,8 @@ const EVENTS: Record<NonNullable<DeviceLog['event']>, Level> = {
   link_down: { label: 'Port down', icon: CircleX, badge: BAD, edge: 'border-l-red-500' },
   link_up: { label: 'Port up', icon: CircleCheck, badge: GOOD, edge: 'border-l-green-500' },
 }
+/** Perintah sependek ini muat di samping kalimatnya. */
+const INLINE = 60
 const UNKNOWN: Level = { label: 'Tanpa tingkat', badge: PLAIN, edge: 'border-l-border' }
 
 function level({ event, severity }: DeviceLog): Level {
@@ -39,8 +41,8 @@ function level({ event, severity }: DeviceLog): Level {
   return (severity != null && LEVELS[severity]) || UNKNOWN
 }
 
-/** `logs` dari yang paling lama, dikelompokkan per tanggal. */
-export function LogList({ logs }: { logs: DeviceLog[] }) {
+/** `logs` dari yang paling lama, dikelompokkan per tanggal. `original` ikut menampilkan tulisan asli perangkat. */
+export function LogList({ logs, original = false }: { logs: DeviceLog[]; original?: boolean }) {
   const days: { day: string; rows: DeviceLog[] }[] = []
   for (const log of logs) {
     const day = date(log.received_at)
@@ -53,16 +55,17 @@ export function LogList({ logs }: { logs: DeviceLog[] }) {
       <h2 className="sticky top-0 z-10 border-b bg-muted px-3 py-1 text-xs font-medium text-muted-foreground">{day}</h2>
       <ul className="divide-y">
         {rows.map((log) => (
-          <Row key={log.id} log={log} />
+          <Row key={log.id} log={log} original={original} />
         ))}
       </ul>
     </section>
   ))
 }
 
-function Row({ log }: { log: DeviceLog }) {
+function Row({ log, original }: { log: DeviceLog; original: boolean }) {
   const { label, icon: Icon, badge, edge } = level(log)
-  const { topics, text, command } = splitLog(log.message)
+  const { topics, text, command, explained } = splitLog(log.message)
+  const short = command && command.length <= INLINE ? command : null
   const tags = new Set(log.app_name ? [...topics, log.app_name] : topics)
   const place = [log.pop_name, log.source_ip].filter(Boolean).join(', ')
   return (
@@ -102,11 +105,15 @@ function Row({ log }: { log: DeviceLog }) {
             </span>
           ))}
           {text}
+          {short && <code className="ml-1.5 rounded bg-muted/60 px-1.5 py-0.5 text-xs text-muted-foreground">{short}</code>}
         </p>
-        {command && (
+        {command && !short && (
           <code className="block rounded bg-muted/60 px-2 py-1 text-xs wrap-anywhere text-muted-foreground">
             {command}
           </code>
+        )}
+        {original && explained && (
+          <p className="text-xs wrap-anywhere text-muted-foreground">Teks asli: {log.message}</p>
         )}
       </div>
     </li>
